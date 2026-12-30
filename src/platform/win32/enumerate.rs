@@ -1,0 +1,126 @@
+use std::collections::HashSet;
+
+use regex::Regex;
+use windows::core::BOOL;
+use windows::Win32::Foundation::{HWND, LPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+};
+
+use super::process::{self, ExeCache};
+use super::titles;
+use crate::dofus::{Clients, Game};
+use crate::platform::WindowId;
+
+/// Retro ships as an Electron app whose executable is named with a space.
+/// Matching `Dofus.exe` alone silently excludes it, before the title is even
+/// read.
+const DOFUS_EXES: [&str; 2] = ["Dofus.exe", "Dofus Retro.exe"];
+
+fn is_dofus_exe(name: &str) -> bool {
+    DOFUS_EXES.iter().any(|exe| name.eq_ignore_ascii_case(exe))
+}
+
+fn game_of(exe: &str) -> Game {
+    if exe.eq_ignore_ascii_case("Dofus Retro.exe") {
+        Game::Retro
+    } else {
+        Game::Unity
+    }
+}
+
+struct EnumCtx<'a> {
+    re: &'a Regex,
+    out: &'a mut Clients,
+    dofus_pids: &'a mut Vec<u32>,
+    exe_cache: &'a mut ExeCache,
+    seen_pids: &'a mut HashSet<u32>,
+}
+
+/// Fills `out` with the client windows (`Clients::add`), and `dofus_pids`
+/// with every Dofus process owning a visible window, filed or not.
+pub fn enumerate_dofus_windows(
+    re: &Regex,
+    out: &mut Clients,
+    dofus_pids: &mut Vec<u32>,
+    exe_cache: &mut ExeCache,
+    seen_pids: &mut HashSet<u32>,
+) {
+    out.accounts.clear();
+    out.logins.clear();
+    out.retro_logins.clear();
+    dofus_pids.clear();
+    seen_pids.clear();
+    let mut ctx = EnumCtx {
+        re,
+        out,
+        dofus_pids,
+        exe_cache,
+        seen_pids,
+    };
+    unsafe {
+        let _ = EnumWindows(
+            Some(enum_proc),
+            LPARAM(&mut ctx as *mut EnumCtx<'_> as isize),
+        );
+    }
+}
+
+unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL { unsafe {
+    let ctx = &mut *(lparam.0 as *mut EnumCtx<'_>);
+
+    if !IsWindowVisible(hwnd).as_bool() {
+        return BOOL(1);
+    }
+
+    let mut pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid == 0 {
+        return BOOL(1);
+    }
+    ctx.seen_pids.insert(pid);
+
+    let game = match process::exe_filename_cached(pid, ctx.exe_cache) {
+        Some(name) if is_dofus_exe(name) => game_of(name),
+        _ => return BOOL(1),
+    };
+    if !ctx.dofus_pids.contains(&pid) {
+        ctx.dofus_pids.push(pid);
+    }
+
+    let len = GetWindowTextLengthW(hwnd);
+    if len <= 0 {
+        return BOOL(1);
+    }
+    let mut buf = vec![0u16; len as usize + 1];
+    let written = GetWindowTextW(hwnd, &mut buf);
+    if written <= 0 {
+        return BOOL(1);
+    }
+    let title = titles::full_title(hwnd, String::from_utf16_lossy(&buf[..written as usize]));
+
+    ctx.out.add(ctx.re, &title, WindowId::from_hwnd(hwnd), Some(game));
+    BOOL(1)
+}}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_both_dofus_executables_case_insensitively() {
+        assert!(is_dofus_exe("Dofus.exe"));
+        assert!(is_dofus_exe("dofus.exe"));
+        assert!(is_dofus_exe("Dofus Retro.exe"));
+        assert!(is_dofus_exe("dofus retro.exe"));
+    }
+
+    #[test]
+    fn rejects_other_executables() {
+        // No space: not the real Retro binary name, so not a client we know.
+        assert!(!is_dofus_exe("DofusRetro.exe"));
+        assert!(!is_dofus_exe("Dofusss.exe"));
+        assert!(!is_dofus_exe("notepad.exe"));
+        assert!(!is_dofus_exe(""));
+    }
+}

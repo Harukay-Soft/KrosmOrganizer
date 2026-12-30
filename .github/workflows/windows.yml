@@ -1,0 +1,59 @@
+name: windows
+
+# Tests, then builds the exe, on a real Windows. The exe is attached to the
+# run ("Artifacts"); a `v*` tag also puts it in a draft release.
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Toolchain
+        shell: pwsh
+        run: |
+          rustup set profile minimal
+          rustup default stable-x86_64-pc-windows-msvc
+
+      - name: Test
+        run: cargo test --release --locked
+
+      # The remaps keep the build machine's paths out of the binary.
+      - name: Build
+        shell: pwsh
+        run: |
+          $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE\.cargo=/cargo " +
+                           "--remap-path-prefix=$env:USERPROFILE\.rustup=/rustup " +
+                           "--remap-path-prefix=$env:GITHUB_WORKSPACE=/src"
+          cargo build --release --locked
+          Copy-Item target/release/krosmorganizer.exe KrosmOrganizer.exe
+          (Get-FileHash KrosmOrganizer.exe -Algorithm SHA256).Hash
+
+      # Signed proof that this exe was built here, from this commit. Free plans
+      # only offer it on public repositories.
+      - name: Attest build provenance
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest@v4
+        with:
+          subject-path: KrosmOrganizer.exe
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: KrosmOrganizer-windows
+          path: KrosmOrganizer.exe
+          if-no-files-found: error
+
+      - name: Draft release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME KrosmOrganizer.exe --draft --title $env:GITHUB_REF_NAME --generate-notes
