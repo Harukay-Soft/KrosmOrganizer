@@ -20,7 +20,8 @@
     "pick_class": "Elegir la clase",
     "no_class": "Sin icono",
     "mode_key": "Atajo: %{key}",
-    "mode_no_key": "Ninguna tecla asignada: elige una en los ajustes, pestaña %{tab}."
+    "mode_no_key": "Ninguna tecla asignada: elige una en los ajustes, pestaña %{tab}.",
+    "mount_sent": "%{name}: montar / desmontar enviado"
   },
   "theme": {
     "krosmoz": "Krosmoz",
@@ -37,7 +38,9 @@
     "tooltip_theme": "Cambiar tema",
     "tooltip_lang": "Idioma",
     "tooltip_refresh": "Actualizar",
-    "tooltip_settings": "Ajustes"
+    "tooltip_settings": "Ajustes",
+    "tooltip_pin": "Siempre visible: desactivado",
+    "tooltip_pin_off": "Siempre visible: activado"
   },
   "settings": {
     "file_name": "krosmorganizer-ajustes.json",
@@ -57,11 +60,9 @@
     "close_shortcut_hint": "Mantén la tecla elegida con el atajo de un personaje para cerrar su cliente. Repite antes de 5 s para forzar un cliente bloqueado.",
     "close_modifier": "Tecla",
     "hide_to_tray": "Ocultar en el área de notificación",
-    "hide_to_tray_hint": "«–» y «Activado» guardan la ventana junto al reloj. Sin marcar: «–» minimiza a la barra de tareas y «Activado» deja la ventana abierta.",
-    "always_on_top": "Siempre visible",
-    "always_on_top_hint": "La ventana se mantiene encima de Dofus y de las demás ventanas.",
+    "hide_to_tray_hint": "«×», «–» y «Activado» guardan la ventana junto al reloj (salir: clic derecho en el icono). Sin marcar: «×» cierra, «–» minimiza.",
     "overlay": "Overlay de personajes",
-    "overlay_hint": "Una pequeña barra se mantiene encima de Dofus y resalta el personaje activo. Haz clic en una cabeza para cambiar de personaje, clic derecho para estas opciones.",
+    "overlay_hint": "Una pequeña barra queda encima de Dofus y resalta el personaje activo. Clic en una cabeza para cambiar de personaje, clic derecho para cerrarlo. Clic derecho en el asa para las opciones.",
     "close": "Cerrar",
     "update_check": "Buscar actualizaciones al iniciar",
     "update_check_hint": "KrosmOrganizer pregunta a GitHub si hay una nueva versión. No se envía ninguna información sobre ti ni sobre tus cuentas.",
@@ -99,7 +100,7 @@
     "need_active": "Activa primero KrosmOrganizer.",
     "shortcut": "Atajo",
     "overlay": "Mostrar el overlay",
-    "overlay_hint": "Abajo a la derecha de la pantalla: verde mientras el modo está activo, rojo durante 3 s al desactivarlo.",
+    "overlay_hint": "Abajo a la derecha por defecto: verde mientras el modo está activo, rojo durante 3 s al desactivarlo. Arrástralo para moverlo, tira de su esquina inferior derecha para cambiar su tamaño.",
     "delay": "Retraso de cambio de página",
     "indicator_on": "Modo de movimiento / Misiones activado",
     "indicator_off": "Modo de movimiento / Misiones desactivado",
@@ -118,7 +119,10 @@
     "always": "Siempre",
     "open_main": "Abrir KrosmOrganizer",
     "disable": "Desactivar el overlay",
-    "close": "Cerrar %{name}"
+    "close": "Cerrar %{name}",
+    "close_all_ask": "¿Cerrar todos los personajes?",
+    "close_all_yes": "Sí, cerrar todo",
+    "close_all_no": "No"
   },
   "about": {
     "ankama_credit": "Ilustraciones © Ankama Studio. Dofus es una marca de Ankama — todos los derechos reservados.",
@@ -228,5 +232,11 @@
     "windows": "En Windows: Configuración → Sistema → Notificaciones activadas (Dofus incluido), «No molestar» desactivado.",
     "access": "En Windows: Configuración → Privacidad y seguridad → Notificaciones, acceso permitido.",
     "ok": "Entendido"
+  },
+  "tray_prompt": {
+    "title": "¿Guardar junto al reloj?",
+    "body": "A partir de ahora, «Activado», «×» y «–» guardarán KrosmOrganizer en el área de notificación.\n\nSe puede cambiar en los ajustes.",
+    "no": "No, gracias",
+    "yes": "Sí"
   }
 }

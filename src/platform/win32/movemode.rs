@@ -1,5 +1,6 @@
 //! Move and quest modes (`crate::movemode`): where the user's clicks land, the delayed
-//! switch, and the indicator in the bottom right corner of the screen. All
+//! switch, and the indicator, in the bottom right corner of the screen until
+//! the user drags it elsewhere (its own bottom right corner resizes it). All
 //! on one thread of its own, which the mouse hook only posts to.
 
 use std::cell::{Cell, RefCell};
@@ -10,25 +11,30 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
-    InvalidateRect, ScreenToClient, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
+    GetMonitorInfoW, InvalidateRect, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONULL,
+    ScreenToClient, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
     CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DT_CENTER, DT_SINGLELINE, DT_VCENTER, FW_BOLD, HGDIOBJ,
     OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
+    GetCursorPos, GetWindowRect, LoadCursorW, SetCursor, IDC_SIZEALL, IDC_SIZENWSE, MA_NOACTIVATE,
+    WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_SETCURSOR,
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetAncestor, GetClientRect, GetMessageW,
     KillTimer, PostMessageW, RegisterClassW, SetLayeredWindowAttributes, SetTimer, SetWindowPos,
     ShowWindow, SystemParametersInfoW, WindowFromPoint, GA_ROOT, HWND_TOPMOST, LWA_ALPHA, MSG,
     SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     WM_APP, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::movemode::{Line, Mode};
+use crate::movemode::{Line, Mode, Placement};
 use crate::platform::WindowId;
 
 const WM_CLICKED: u32 = WM_APP + 1;
 const WM_INDICATOR: u32 = WM_APP + 2;
+const WM_REPLACE: u32 = WM_APP + 3;
 const SWITCH_TIMER: usize = 1;
 const HIDE_TIMER: usize = 2;
 /// How long a red "off" line stays.
@@ -44,6 +50,17 @@ thread_local! {
     static TARGET: Cell<Option<(Mode, WindowId)>> = const { Cell::new(None) };
     /// The lines on screen.
     static SHOWN: RefCell<Vec<Line>> = const { RefCell::new(Vec::new()) };
+    static DRAG: Cell<Option<Drag>> = const { Cell::new(None) };
+}
+
+/// The user's hold on the indicator: where the pointer and the window were
+/// when the button went down.
+#[derive(Clone, Copy)]
+struct Drag {
+    cursor: POINT,
+    window: RECT,
+    resize: bool,
+    scale: u32,
 }
 
 pub fn spawn_move_mode() {
@@ -56,6 +73,11 @@ pub fn spawn_move_mode() {
 pub fn move_indicator(lines: Vec<Line>) {
     *NEXT.lock().unwrap_or_else(|e| e.into_inner()) = lines;
     post(WM_INDICATOR, WPARAM(0), LPARAM(0));
+}
+
+/// Takes the placement again, after the settings changed it.
+pub fn refresh_indicator() {
+    post(WM_REPLACE, WPARAM(0), LPARAM(0));
 }
 
 /// A left click of the user at `point`, from the mouse hook: only posted,
@@ -79,11 +101,10 @@ fn run() {
         ..Default::default()
     };
     unsafe { RegisterClassW(&definition) };
-    // Click-through and never active: it can't get between the user and the
-    // game.
+    // Never active: dragging it takes nothing from the game in front.
     let created = unsafe {
         CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
             class,
             PCWSTR::null(),
             WS_POPUP,
@@ -119,6 +140,51 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
             }
         }
         WM_INDICATOR => show(hwnd),
+        WM_REPLACE => place(hwnd),
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_SETCURSOR => {
+            let resize = DRAG.get().map_or_else(|| on_corner(hwnd, cursor()), |d| d.resize);
+            let shape = if resize { IDC_SIZENWSE } else { IDC_SIZEALL };
+            if let Ok(shape) = unsafe { LoadCursorW(None, shape) } {
+                unsafe { SetCursor(Some(shape)) };
+            }
+            return LRESULT(1);
+        }
+        WM_LBUTTONDOWN => {
+            let mut window = RECT::default();
+            if unsafe { GetWindowRect(hwnd, &mut window) }.is_ok() {
+                let at = cursor();
+                DRAG.set(Some(Drag {
+                    cursor: at,
+                    window,
+                    resize: on_corner(hwnd, at),
+                    scale: crate::movemode::placement().scale,
+                }));
+                unsafe { SetCapture(hwnd) };
+            }
+        }
+        WM_MOUSEMOVE => {
+            if let Some(drag) = DRAG.get() {
+                follow(hwnd, drag);
+            }
+        }
+        WM_LBUTTONUP | WM_CAPTURECHANGED => {
+            // A click that moved nothing leaves the indicator where it was,
+            // still following the taskbar.
+            if let Some(drag) = DRAG.take() {
+                let _ = unsafe { ReleaseCapture() };
+                let mut window = RECT::default();
+                if unsafe { GetWindowRect(hwnd, &mut window) }.is_ok() && window != drag.window {
+                    keep(window);
+                    // Back whole on its screen if let go over an edge, and
+                    // that spot is the one kept.
+                    place(hwnd);
+                    if unsafe { GetWindowRect(hwnd, &mut window) }.is_ok() {
+                        keep(window);
+                    }
+                }
+            }
+        }
         WM_TIMER if wparam.0 == SWITCH_TIMER => {
             let _ = unsafe { KillTimer(Some(hwnd), SWITCH_TIMER) };
             if let Some((mode, next)) = TARGET.take()
@@ -162,6 +228,76 @@ fn scaled(value: i32) -> i32 {
     value * unsafe { GetDpiForSystem() }.max(96) as i32 / 96
 }
 
+/// Records where the user left the indicator.
+fn keep(window: RECT) {
+    crate::movemode::moved(Placement {
+        corner: Some((window.right, window.bottom)),
+        ..crate::movemode::placement()
+    });
+}
+
+/// A length of the indicator at its current size.
+fn sized(value: i32) -> i32 {
+    scaled(value) * crate::movemode::placement().scale as i32 / 100
+}
+
+fn cursor() -> POINT {
+    let mut at = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut at) };
+    at
+}
+
+/// Whether `at` is on the corner that resizes.
+fn on_corner(hwnd: HWND, at: POINT) -> bool {
+    let mut window = RECT::default();
+    let grip = scaled(18);
+    unsafe { GetWindowRect(hwnd, &mut window) }.is_ok()
+        && at.x >= window.right - grip
+        && at.y >= window.bottom - grip
+}
+
+/// Moves or resizes the indicator with the pointer.
+fn follow(hwnd: HWND, drag: Drag) {
+    let at = cursor();
+    let (dx, dy) = (at.x - drag.cursor.x, at.y - drag.cursor.y);
+    let (left, top) = (drag.window.left, drag.window.top);
+    let width = drag.window.right - left;
+    let height = drag.window.bottom - top;
+    if drag.resize {
+        // The top left corner stays; the size follows the width.
+        let scale = crate::movemode::valid_scale(
+            (drag.scale as i32 * (width + dx).max(1) / width.max(1)).max(0) as u32,
+        );
+        let count = SHOWN.with_borrow(Vec::len) as i32;
+        let new_width = scaled(WIDTH) * scale as i32 / 100;
+        let new_height = count * (scaled(LINE_HEIGHT) * scale as i32 / 100);
+        crate::movemode::moved(Placement {
+            corner: Some((left + new_width, top + new_height)),
+            scale,
+        });
+        move_window(hwnd, left, top, new_width, new_height);
+    } else {
+        move_window(hwnd, left + dx, top + dy, width, height);
+    }
+}
+
+fn move_window(hwnd: HWND, x: i32, y: i32, width: i32, height: i32) {
+    let _ = unsafe {
+        SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW)
+    };
+    let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
+}
+
+/// The work area of the screen showing `rect`, if any does.
+fn work_area_of(rect: &RECT) -> Option<RECT> {
+    let monitor = unsafe { MonitorFromRect(rect, MONITOR_DEFAULTTONULL) };
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    (!monitor.is_invalid() && unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool())
+        .then_some(info.rcWork)
+}
+
+/// Width of the indicator at its normal size.
+const WIDTH: i32 = 460;
 /// Height of one line, its frame included.
 const LINE_HEIGHT: i32 = 64;
 
@@ -175,35 +311,42 @@ fn show(hwnd: HWND) {
     place(hwnd);
 }
 
-/// Sizes the window to the lines to show, above the taskbar, or hides it.
+/// Sizes the window to the lines to show and puts it where the user left it,
+/// or above the taskbar, or hides it.
 fn place(hwnd: HWND) {
     let count = SHOWN.with_borrow(Vec::len) as i32;
     if count == 0 {
         let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
         return;
     }
-    let mut work = RECT::default();
-    let _ = unsafe {
-        SystemParametersInfoW(
-            SPI_GETWORKAREA,
-            0,
-            Some((&raw mut work).cast()),
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-        )
-    };
-    let (width, height, margin) = (scaled(460), count * scaled(LINE_HEIGHT), scaled(20));
-    let _ = unsafe {
-        SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            work.right - width - margin,
-            work.bottom - height - margin,
-            width,
-            height,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        )
-    };
-    let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
+    // A change under way places the window itself.
+    if DRAG.get().is_some() {
+        return;
+    }
+    let (width, height) = (sized(WIDTH), count * sized(LINE_HEIGHT));
+    // Where it was left, whole on that screen; a screen that has gone
+    // sends it back to the default spot.
+    let saved = crate::movemode::placement().corner.and_then(|(right, bottom)| {
+        let wanted = RECT { left: right - width, top: bottom - height, right, bottom };
+        let work = work_area_of(&wanted)?;
+        let x = wanted.left.min(work.right - width).max(work.left);
+        let y = wanted.top.min(work.bottom - height).max(work.top);
+        Some((x, y))
+    });
+    let (x, y) = saved.unwrap_or_else(|| {
+        let mut work = RECT::default();
+        let _ = unsafe {
+            SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                Some((&raw mut work).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        };
+        let margin = scaled(20);
+        (work.right - width - margin, work.bottom - height - margin)
+    });
+    move_window(hwnd, x, y, width, height);
 }
 
 /// `0xRRGGBB` as GDI wants it.
@@ -216,10 +359,10 @@ fn paint(hwnd: HWND) {
     let dc = unsafe { BeginPaint(hwnd, &mut ps) };
     let mut client = RECT::default();
     let _ = unsafe { GetClientRect(hwnd, &mut client) };
-    let border = scaled(3);
+    let border = sized(3).max(2);
     unsafe {
         let font = CreateFontW(
-            -scaled(20),
+            -sized(20),
             0,
             0,
             0,
@@ -240,8 +383,8 @@ fn paint(hwnd: HWND) {
             for (index, line) in (0..).zip(lines) {
                 let (background, accent) =
                     if line.on { (0x0D2918, 0x3DDC74) } else { (0x2D0F0F, 0xFF5A52) };
-                let top = client.top + index * scaled(LINE_HEIGHT);
-                let rect = RECT { top, bottom: top + scaled(LINE_HEIGHT), ..client };
+                let top = client.top + index * sized(LINE_HEIGHT);
+                let rect = RECT { top, bottom: top + sized(LINE_HEIGHT), ..client };
                 let mut inner = RECT {
                     left: rect.left + border,
                     top: rect.top + border,
@@ -258,6 +401,15 @@ fn paint(hwnd: HWND) {
                 let _ = DeleteObject(HGDIOBJ(frame.0));
                 let _ = DeleteObject(HGDIOBJ(fill.0));
             }
+            // Three dots marking the corner that resizes.
+            let mark = CreateSolidBrush(rgb(0xC9D2F0));
+            let (side, step) = (sized(3).max(2), sized(6).max(4));
+            for (x, y) in [(1, 1), (2, 1), (1, 2)] {
+                let (right, bottom) =
+                    (client.right - border - (x - 1) * step - 2, client.bottom - border - (y - 1) * step - 2);
+                FillRect(dc, &RECT { left: right - side, top: bottom - side, right, bottom }, mark);
+            }
+            let _ = DeleteObject(HGDIOBJ(mark.0));
         });
         SelectObject(dc, previous);
         let _ = DeleteObject(HGDIOBJ(font.0));

@@ -55,10 +55,16 @@ pub fn draw(ui: &mut egui::Ui, app: &mut App) {
                         egui::Layout::right_to_left(egui::Align::Center),
                         |ui| {
                             ui.add_space(6.0);
-                            let close = titlebar_button(ui, "\u{00D7}", theme)
-                                .on_hover_text(t!("header.tooltip_close").to_string());
+                            let close = titlebar_button(ui, "\u{00D7}", theme).on_hover_text(
+                                if app.minimize_to_taskbar() {
+                                    t!("header.tooltip_close")
+                                } else {
+                                    t!("header.tooltip_minimize")
+                                }
+                                .to_string(),
+                            );
                             if close.clicked() {
-                                app.request_close(ctx);
+                                app.close_button(ctx);
                             }
                             let mini = titlebar_button(ui, "\u{2013}", theme).on_hover_text(
                                 if app.minimize_to_taskbar() {
@@ -76,6 +82,7 @@ pub fn draw(ui: &mut egui::Ui, app: &mut App) {
                             if platform::HAS_OVERLAY {
                                 draw_overlay_eye(ui, app, theme);
                             }
+                            draw_pin(ui, app, theme);
                             draw_lang_dropdown(ui, app, theme);
                         },
                     );
@@ -100,6 +107,35 @@ fn draw_overlay_eye(ui: &mut egui::Ui, app: &mut App, theme: Theme) {
     }
 }
 
+/// The pin keeps the window above every other one; lit when it does.
+fn draw_pin(ui: &mut egui::Ui, app: &mut App, theme: Theme) {
+    let on = app.always_on_top();
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(28.0, 24.0), Sense::click());
+    if on {
+        let accent = widgets::accent(theme);
+        ui.painter().rect(
+            rect,
+            6.0,
+            accent.gamma_multiply(0.22),
+            Stroke::new(1.5, accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if response.hovered() {
+        if !on {
+            ui.painter().rect_filled(rect, 6.0, theme::hover_bg(theme));
+        }
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let picture = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(18.0));
+    widgets::paint_glyph(ui, "on_top", picture, if on { 1.0 } else { 0.55 });
+    let tip = if on { t!("header.tooltip_pin_off") } else { t!("header.tooltip_pin") };
+    if response.on_hover_text(tip.to_string()).clicked() {
+        let ctx = ui.ctx().clone();
+        app.set_always_on_top(&ctx, !on);
+    }
+}
+
 fn titlebar_button(ui: &mut egui::Ui, glyph: &str, theme: Theme) -> egui::Response {
     let size = egui::vec2(28.0, 24.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
@@ -120,34 +156,39 @@ fn titlebar_button(ui: &mut egui::Ui, glyph: &str, theme: Theme) -> egui::Respon
 /// as SVG so the look stays consistent with the sun/moon theme button
 /// and we don't ship an extra asset.
 fn settings_button(ui: &mut egui::Ui, theme: Theme) -> egui::Response {
-    let size = egui::vec2(30.0, 24.0);
+    let size = egui::vec2(36.0, 32.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let accent = widgets::accent(theme);
+    // A filled, rimmed key, so that the way to the settings stands out.
+    let fill = if response.hovered() { 0.42 } else { 0.22 };
+    ui.painter().rect(
+        rect,
+        9.0,
+        accent.gamma_multiply(fill),
+        Stroke::new(2.0, accent),
+        egui::StrokeKind::Inside,
+    );
     if response.hovered() {
-        ui.painter().rect_filled(rect, 4.0, theme::hover_bg(theme));
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let center = rect.center();
-    let tint = if response.hovered() {
-        theme::text_primary(theme)
-    } else {
-        theme::text_secondary(theme)
-    };
-    let stroke = Stroke::new(1.4, tint);
+    let tint = theme::text_primary(theme);
+    let stroke = Stroke::new(2.0, tint);
 
     // 8 short teeth radiating from a ring. Offset by half a step so the
     // teeth sit in between the cardinal axes — visually closer to a real
     // gear than aligned spokes.
-    let teeth_stroke = Stroke::new(2.2, tint);
+    let teeth_stroke = Stroke::new(3.2, tint);
     for i in 0..8 {
         let a = i as f32 * std::f32::consts::TAU / 8.0 + std::f32::consts::FRAC_PI_8;
         let dir = egui::vec2(a.cos(), a.sin());
-        let p1 = center + dir * 5.5;
-        let p2 = center + dir * 8.0;
+        let p1 = center + dir * 7.0;
+        let p2 = center + dir * 10.5;
         ui.painter().line_segment([p1, p2], teeth_stroke);
     }
     // Outer ring + inner hole — gives the gear its hollow centre.
-    ui.painter().circle_stroke(center, 5.5, stroke);
-    ui.painter().circle_stroke(center, 2.2, stroke);
+    ui.painter().circle_stroke(center, 7.0, stroke);
+    ui.painter().circle_stroke(center, 2.8, stroke);
 
     response
 }

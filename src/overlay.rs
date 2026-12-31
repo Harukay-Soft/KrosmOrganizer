@@ -140,6 +140,10 @@ pub enum Gesture {
     Resize { cursor: (i32, i32), head: f32 },
     /// Pressed on a head; a click if released on the same one.
     Press(usize),
+    /// Pressed on the button that opens KrosmOrganizer.
+    PressOpen,
+    /// Pressed on the cross that closes every client.
+    PressCloseAll,
 }
 
 #[derive(Default)]
@@ -163,9 +167,11 @@ pub struct State {
     /// Client just clicked, still on its way to the front.
     pub pending_front: Option<(WindowId, Instant)>,
     pub gesture: Option<Gesture>,
-    pub hover: Option<(usize, Instant)>,
+    pub hover: Option<(TipAt, Instant)>,
     pub tip: Option<Tip>,
     pub menu: Option<Menu>,
+    /// The cross was clicked: the confirmation is to open.
+    pub ask_close_all: bool,
     /// Window size last sent, in points, and the scale it was fitted at.
     pub sent_size: Option<(Vec2, f32)>,
 
@@ -179,7 +185,17 @@ pub struct Tip {
     pub name: String,
     pub detail: Option<String>,
     pub binding: Option<String>,
-    pub slot: usize,
+    pub at: TipAt,
+}
+
+/// What a tooltip is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TipAt {
+    Slot(usize),
+    /// The button that opens KrosmOrganizer.
+    Open,
+    /// The cross that closes every client.
+    CloseAll,
 }
 
 /// The right-click menu while it is open.
@@ -274,14 +290,17 @@ pub fn head_radius(head: f32) -> u8 {
 
 const PAD: f32 = 4.0;
 const GAP: f32 = 3.0;
-const GRIP: f32 = 12.0;
-const RESIZE: f32 = 10.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hit {
     Resize,
     Grip,
     Slot(usize),
+    /// The small picture by the grip's dots, which opens KrosmOrganizer.
+    Open,
+    /// The red cross on the other side of the dots: closes every client,
+    /// once confirmed.
+    CloseAll,
     Bar,
 }
 
@@ -295,7 +314,7 @@ pub struct Geometry {
 impl Geometry {
     pub fn size(&self) -> Vec2 {
         let n = self.count as f32;
-        let along = PAD + GRIP + GAP + n * self.head + (n - 1.0).max(0.0) * GAP + PAD;
+        let along = PAD + self.grip_width() + GAP + n * self.head + (n - 1.0).max(0.0) * GAP + PAD;
         let across = PAD + self.head + PAD;
         self.oriented(along, across)
     }
@@ -313,23 +332,60 @@ impl Geometry {
     }
 
     pub fn grip(&self) -> Rect {
-        self.rect(PAD, PAD, GRIP, self.head)
+        self.rect(PAD, PAD, self.grip_width(), self.head)
     }
 
     pub fn slot(&self, i: usize) -> Rect {
-        let along = PAD + GRIP + GAP + i as f32 * (self.head + GAP);
+        let along = PAD + self.grip_width() + GAP + i as f32 * (self.head + GAP);
         self.rect(along, PAD, self.head, self.head)
+    }
+
+    /// Side of the two buttons that share the grip with its dots. It follows
+    /// the head size, so the small pictures grow and shrink with the bar.
+    fn button_side(&self) -> f32 {
+        (self.head * 0.3).round().max(8.0)
+    }
+
+    fn grip_width(&self) -> f32 {
+        self.button_side() + 2.0
+    }
+
+    /// Size of the grip's pictures, 1 at the default head size.
+    pub fn icon_scale(&self) -> f32 {
+        self.button_side() / 12.0
+    }
+
+    /// The button that opens KrosmOrganizer, at one end of the grip: above
+    /// the dots of a horizontal bar, left of those of a vertical one.
+    pub fn open_button(&self) -> Rect {
+        let side = self.button_side();
+        self.rect(PAD + 1.0, PAD, side, side)
+    }
+
+    /// The button that closes every client, at the other end of the grip:
+    /// below the dots of a horizontal bar, right of those of a vertical one.
+    pub fn close_button(&self) -> Rect {
+        let side = self.button_side();
+        self.rect(PAD + 1.0, PAD + self.head - side, side, side)
     }
 
     /// Bottom-right corner, whatever the layout.
     pub fn resize_handle(&self) -> Rect {
         let size = self.size();
-        Rect::from_min_max(Pos2::new(size.x - RESIZE, size.y - RESIZE), size.to_pos2())
+        let side = (self.head * 0.3).round().clamp(10.0, 22.0);
+        Rect::from_min_max(Pos2::new(size.x - side, size.y - side), size.to_pos2())
     }
 
     pub fn hit(&self, p: Pos2) -> Hit {
         if self.resize_handle().contains(p) {
             return Hit::Resize;
+        }
+        // Before the grip, which it sits in.
+        if self.open_button().contains(p) {
+            return Hit::Open;
+        }
+        if self.close_button().contains(p) {
+            return Hit::CloseAll;
         }
         if self.grip().contains(p) {
             return Hit::Grip;
@@ -339,24 +395,40 @@ impl Geometry {
             .map_or(Hit::Bar, Hit::Slot)
     }
 
-    /// Centres of the grip's six dots: two rows of three along the bar.
+    /// Radius of the grip's dots.
+    pub fn dot_radius(&self) -> f32 {
+        (1.4 * self.icon_scale()).max(1.1)
+    }
+
+    /// Centres of the grip's dots: two lines of two along the bar, which
+    /// leaves some air between them and the two buttons on a small bar.
     pub fn grip_dots(&self) -> impl Iterator<Item = Pos2> {
-        let (layout, center) = (self.layout, self.grip().center());
-        (-1..=1).flat_map(move |k| {
+        let scale = self.icon_scale();
+        let step = (3.0 * scale).max(self.dot_radius() + 0.9);
+        let half = (2.5 * scale).max(1.8);
+        let middle = self.oriented(PAD + self.grip_width() / 2.0, PAD + self.head / 2.0);
+        let (layout, center) = (self.layout, middle.to_pos2());
+        [-step, step].into_iter().flat_map(move |at| {
             [-1.0, 1.0].map(|side| {
                 let (dx, dy) = match layout {
-                    Layout::Horizontal => (side * 2.5, k as f32 * 5.0),
-                    Layout::Vertical => (k as f32 * 5.0, side * 2.5),
+                    Layout::Horizontal => (side * half, at),
+                    Layout::Vertical => (at, side * half),
                 };
                 center + Vec2::new(dx, dy)
             })
         })
     }
 
-    /// The two strokes marking the resize corner.
-    pub fn resize_marks(&self) -> [[Pos2; 2]; 2] {
-        let corner = self.resize_handle().max - Vec2::splat(3.0);
-        [4.0, 7.5].map(|len| [corner - Vec2::new(len, 0.0), corner - Vec2::new(0.0, len)])
+    /// The two strokes marking the resize corner, and their width.
+    pub fn resize_marks(&self) -> ([[Pos2; 2]; 2], f32) {
+        let handle = self.resize_handle();
+        let scale = handle.width() / 12.0;
+        let corner = handle.max - Vec2::splat(3.0 * scale);
+        let marks = [4.5, 9.0].map(|len| {
+            let len = len * scale;
+            [corner - Vec2::new(len, 0.0), corner - Vec2::new(0.0, len)]
+        });
+        (marks, (2.2 * scale).clamp(2.0, 3.5))
     }
 }
 
@@ -459,6 +531,8 @@ pub fn start_gesture(st: &mut State, window: OverlayWindow, hit: Option<Hit>) {
         }),
         Some(Hit::Resize) => Some(Gesture::Resize { cursor, head: st.head }),
         Some(Hit::Slot(i)) => Some(Gesture::Press(i)),
+        Some(Hit::Open) => Some(Gesture::PressOpen),
+        Some(Hit::CloseAll) => Some(Gesture::PressCloseAll),
         _ => None,
     };
 }
@@ -502,6 +576,11 @@ pub fn end_gesture(st: &mut State, window: OverlayWindow, hit: Option<Hit>, ppp:
                 st.events.push(Event::Focused(slot.key.clone()));
             }
         }
+        Some(Gesture::PressOpen) if hit == Some(Hit::Open) => {
+            st.events.push(Event::Menu(MenuAction::OpenMain));
+        }
+        // Nothing closes from this click: it only asks.
+        Some(Gesture::PressCloseAll) if hit == Some(Hit::CloseAll) => st.ask_close_all = true,
         _ => {}
     }
 }
@@ -514,9 +593,18 @@ pub fn hovered_slot(st: &State, hit: Option<Hit>) -> Option<usize> {
     }
 }
 
-/// Tracks the hovered head and returns the tooltip it should show now.
+/// What the pointer rests on that has a tooltip, outside any gesture.
+pub fn tip_target(st: &State, hit: Option<Hit>) -> Option<TipAt> {
+    match hit {
+        Some(Hit::Open) if st.gesture.is_none() => Some(TipAt::Open),
+        Some(Hit::CloseAll) if st.gesture.is_none() => Some(TipAt::CloseAll),
+        _ => hovered_slot(st, hit).map(TipAt::Slot),
+    }
+}
+
+/// Tracks the hovered head or button and returns the tooltip it should show now.
 /// Some(delay) while the hover is younger than `TIP_DELAY`: look again then.
-pub fn wanted_tip(st: &mut State, hovered: Option<usize>) -> (Option<Tip>, Option<Duration>) {
+pub fn wanted_tip(st: &mut State, hovered: Option<TipAt>) -> (Option<Tip>, Option<Duration>) {
     match (hovered, st.hover) {
         (Some(i), Some((j, _))) if i == j => {}
         (Some(i), _) => st.hover = Some((i, Instant::now())),
@@ -527,30 +615,45 @@ pub fn wanted_tip(st: &mut State, hovered: Option<usize>) -> (Option<Tip>, Optio
     if waited < TIP_DELAY {
         return (None, Some(TIP_DELAY - waited));
     }
-    let tip = st.slots.get(i).map(|slot| Tip {
-        name: slot.key.clone(),
-        detail: slot.class.clone(),
-        binding: slot.binding.clone(),
-        slot: i,
-    });
+    let button_tip = |name: std::borrow::Cow<'_, str>| Tip {
+        name: name.into_owned(),
+        detail: None,
+        binding: None,
+        at: i,
+    };
+    let tip = match i {
+        TipAt::Slot(n) => st.slots.get(n).map(|slot| Tip {
+            name: slot.key.clone(),
+            detail: slot.class.clone(),
+            binding: slot.binding.clone(),
+            at: i,
+        }),
+        TipAt::Open => Some(button_tip(t!("overlay.open_main"))),
+        TipAt::CloseAll => Some(button_tip(t!("main.close_all"))),
+    };
     (tip, None)
 }
 
-/// Top-left corner of a `size` tooltip next to head `slot` of the bar at
+/// Top-left corner of a `size` tooltip next to `at` on the bar at
 /// `bar`: below a horizontal bar (above when the screen ends), right of a
 /// vertical one (left when the screen ends), kept inside `work`.
 pub fn tip_position(
     bar: ScreenRect,
     work: ScreenRect,
     g: &Geometry,
-    slot: usize,
+    at: TipAt,
     size: (i32, i32),
     ppp: f32,
 ) -> (i32, i32) {
     let (bl, bt, br, bb) = bar;
     let (w, h) = size;
     let gap = (TIP_GAP * ppp).round() as i32;
-    let center = g.slot(slot).center();
+    let center = match at {
+        TipAt::Slot(i) => g.slot(i),
+        TipAt::Open => g.open_button(),
+        TipAt::CloseAll => g.close_button(),
+    }
+    .center();
     let cx = bl + (center.x * ppp).round() as i32;
     let cy = bt + (center.y * ppp).round() as i32;
     let pos = match g.layout {
@@ -574,10 +677,16 @@ pub fn pick(st: &mut State, action: MenuAction, previous: Option<WindowId>) -> O
         MenuAction::Layout(l) => st.layout = l,
         MenuAction::Display(d) => st.display = d,
         MenuAction::Visibility(v) => st.visibility = v,
-        MenuAction::OpenMain | MenuAction::Disable | MenuAction::Close(_) => {}
+        // Nothing to do but hand the foreground back.
+        MenuAction::Cancel => return previous,
+        MenuAction::OpenMain
+        | MenuAction::Disable
+        | MenuAction::Close(_)
+        | MenuAction::CloseAll => {}
     }
     st.events.push(Event::Menu(action));
-    (action != MenuAction::OpenMain).then_some(previous).flatten()
+    // No foreground to hand back to a client that is closing.
+    (!matches!(action, MenuAction::OpenMain | MenuAction::CloseAll)).then_some(previous).flatten()
 }
 
 /// Hands the foreground back to `window` once the menu is gone, unless it
@@ -646,6 +755,8 @@ pub enum MenuEntry {
     /// Greyed-out label heading a group.
     Header(String),
     Item { label: String, checked: bool },
+    /// What the items below answer.
+    Question(String),
     Separator,
 }
 
@@ -658,26 +769,49 @@ pub enum MenuAction {
     Disable,
     /// Closes that client (`crate::close`).
     Close(WindowId),
+    /// Closes every client, confirmed.
+    CloseAll,
+    /// "No" to the confirmation.
+    Cancel,
 }
 
 impl MenuAction {
     /// Drawn in the conflict red.
     pub fn is_destructive(self) -> bool {
-        matches!(self, MenuAction::Disable | MenuAction::Close(_))
+        matches!(self, MenuAction::Disable | MenuAction::Close(_) | MenuAction::CloseAll)
     }
 }
 
-/// The right-click menu. `on` is the head under the pointer: its client
-/// can be closed from there, with the last item. Not the first: a slip
-/// between the right press and its release would pick it.
+/// What the cross asks before closing anything. "No" comes last: where the
+/// screen's edge flips the popup, it is the row by the pointer.
+pub fn confirm_close_all() -> Vec<(MenuEntry, Option<MenuAction>)> {
+    let item = |label: std::borrow::Cow<'_, str>, action: MenuAction| {
+        (MenuEntry::Item { label: label.into_owned(), checked: false }, Some(action))
+    };
+    vec![
+        (MenuEntry::Question(t!("overlay.close_all_ask").into_owned()), None),
+        item(t!("overlay.close_all_yes"), MenuAction::CloseAll),
+        item(t!("overlay.close_all_no"), MenuAction::Cancel),
+    ]
+}
+
+/// The right-click menu. `on` is what is under the pointer: a head offers
+/// to close its client and nothing else, the rest of the bar its options.
 pub fn menu(st: &State, on: Option<Hit>) -> Vec<(MenuEntry, Option<MenuAction>)> {
     use MenuAction as A;
+    if let Some(Hit::Slot(i)) = on
+        && let Some(slot) = st.slots.get(i)
+    {
+        let label = t!("overlay.close", name = slot.key).into_owned();
+        let entry = MenuEntry::Item { label, checked: false };
+        return vec![(entry, Some(A::Close(slot.window)))];
+    }
     let header = |label: std::borrow::Cow<'_, str>| (MenuEntry::Header(label.into_owned()), None);
     let item = |label: std::borrow::Cow<'_, str>, checked: bool, action: MenuAction| {
         (MenuEntry::Item { label: label.into_owned(), checked }, Some(action))
     };
     let (layout, display, visibility) = (st.layout, st.display, st.visibility);
-    let mut items = vec![
+    vec![
         header(t!("overlay.layout")),
         item(t!("overlay.horizontal"), layout == Layout::Horizontal, A::Layout(Layout::Horizontal)),
         item(t!("overlay.vertical"), layout == Layout::Vertical, A::Layout(Layout::Vertical)),
@@ -696,14 +830,7 @@ pub fn menu(st: &State, on: Option<Hit>) -> Vec<(MenuEntry, Option<MenuAction>)>
         (MenuEntry::Separator, None),
         item(t!("overlay.open_main"), false, A::OpenMain),
         item(t!("overlay.disable"), false, A::Disable),
-    ];
-    if let Some(Hit::Slot(i)) = on
-        && let Some(slot) = st.slots.get(i)
-    {
-        items.push((MenuEntry::Separator, None));
-        items.push(item(t!("overlay.close", name = slot.key), false, A::Close(slot.window)));
-    }
-    items
+    ]
 }
 
 // ---------------------------------------------------------------------------
@@ -939,7 +1066,8 @@ mod tests {
     fn geometry_hits_grip_slots_and_corner() {
         let g = Geometry { layout: Layout::Horizontal, head: 40.0, count: 3 };
         let size = g.size();
-        assert_eq!(size, Vec2::new(4.0 + 12.0 + 3.0 + 3.0 * 40.0 + 2.0 * 3.0 + 4.0, 48.0));
+        assert_eq!(size, Vec2::new(4.0 + 14.0 + 3.0 + 3.0 * 40.0 + 2.0 * 3.0 + 4.0, 48.0));
+        assert_eq!(g.hit(g.open_button().center()), Hit::Open);
         assert_eq!(g.hit(g.grip().center()), Hit::Grip);
         assert_eq!(g.hit(g.slot(2).center()), Hit::Slot(2));
         assert_eq!(g.hit(size.to_pos2() - Vec2::splat(2.0)), Hit::Resize);
@@ -949,6 +1077,43 @@ mod tests {
         assert_eq!(v.size(), Vec2::new(size.y, size.x));
         assert_eq!(v.hit(v.slot(1).center()), Hit::Slot(1));
         assert!(v.slot(0).min.y > v.grip().max.y);
+    }
+
+    #[test]
+    fn the_two_buttons_share_the_grip_with_the_dots() {
+        for layout in [Layout::Horizontal, Layout::Vertical] {
+            for head in [HEAD_MIN, HEAD_DEFAULT, HEAD_MAX] {
+                let g = Geometry { layout, head, count: 3 };
+                let buttons = [g.open_button(), g.close_button()];
+                for button in buttons {
+                    assert!(g.grip().contains_rect(button), "{layout:?} {head}");
+                }
+                assert!(!buttons[0].intersects(buttons[1]), "{layout:?} {head}");
+                assert_eq!(g.hit(buttons[0].center()), Hit::Open);
+                assert_eq!(g.hit(buttons[1].center()), Hit::CloseAll);
+                assert_eq!(g.hit(g.grip().center()), Hit::Grip);
+                // No dot under a button, none outside the grip.
+                assert!(g.grip_dots().next().is_some());
+                for dot in g.grip_dots() {
+                    for button in buttons {
+                        assert!(!button.expand(1.0).contains(dot), "{layout:?} {head}");
+                    }
+                    assert!(g.grip().contains(dot), "{layout:?} {head}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_small_pictures_follow_the_head_size() {
+        let sizes = [HEAD_MIN, HEAD_DEFAULT, HEAD_MAX].map(|head| {
+            let g = Geometry { layout: Layout::Horizontal, head, count: 3 };
+            (g.open_button().width(), g.close_button().width(), g.dot_radius(), g.resize_handle().width())
+        });
+        for pair in sizes.windows(2) {
+            assert!(pair[0].0 < pair[1].0 && pair[0].1 < pair[1].1);
+            assert!(pair[0].2 < pair[1].2 && pair[0].3 < pair[1].3);
+        }
     }
 
     #[test]
@@ -996,15 +1161,15 @@ mod tests {
         let g = Geometry { layout: Layout::Horizontal, head: 40.0, count: 3 };
         let (w, h) = physical(g.size(), 1.0);
         let bar = (100, 100, 100 + w, 100 + h);
-        // Head 0 is centred at x = 39: the tooltip is centred under it.
+        // Head 0 is centred at x = 41: the tooltip is centred under it.
         let work = (0, 0, 1000, 800);
-        assert_eq!(tip_position(bar, work, &g, 0, (80, 20), 1.0), (99, 100 + h + 6));
+        assert_eq!(tip_position(bar, work, &g, TipAt::Slot(0), (80, 20), 1.0), (101, 100 + h + 6));
         // No room below: above.
         let short = (0, 0, 1000, 100 + h + 20);
-        assert_eq!(tip_position(bar, short, &g, 0, (80, 20), 1.0), (99, 100 - 6 - 20));
+        assert_eq!(tip_position(bar, short, &g, TipAt::Slot(0), (80, 20), 1.0), (101, 100 - 6 - 20));
         // At the screen's left edge, pulled back inside.
         let left = (0, 100, w, 100 + h);
-        assert_eq!(tip_position(left, work, &g, 0, (80, 20), 1.0).0, 0);
+        assert_eq!(tip_position(left, work, &g, TipAt::Slot(0), (90, 20), 1.0).0, 0);
     }
 
     #[test]
@@ -1013,9 +1178,9 @@ mod tests {
         let (w, h) = physical(g.size(), 1.0);
         let bar = (100, 100, 100 + w, 100 + h);
         let work = (0, 0, 1000, 800);
-        assert_eq!(tip_position(bar, work, &g, 0, (80, 20), 1.0), (100 + w + 6, 100 + 39 - 10));
+        assert_eq!(tip_position(bar, work, &g, TipAt::Slot(0), (80, 20), 1.0), (100 + w + 6, 100 + 41 - 10));
         let narrow = (0, 0, 100 + w + 40, 800);
-        assert_eq!(tip_position(bar, narrow, &g, 0, (80, 20), 1.0).0, 100 - 6 - 80);
+        assert_eq!(tip_position(bar, narrow, &g, TipAt::Slot(0), (80, 20), 1.0).0, 100 - 6 - 80);
     }
 
     #[test]
@@ -1025,7 +1190,7 @@ mod tests {
         let (w, h) = physical(g.size(), 2.0);
         let bar = (0, 0, w, h);
         let work = (0, 0, 2000, 1000);
-        assert_eq!(tip_position(bar, work, &g, 0, (80, 20), 2.0), (78 - 40, h + 12));
+        assert_eq!(tip_position(bar, work, &g, TipAt::Slot(0), (80, 20), 2.0), (82 - 40, h + 12));
     }
 
     fn state_with_slot() -> State {
@@ -1044,12 +1209,12 @@ mod tests {
     #[test]
     fn tooltip_waits_for_the_hover_delay() {
         let mut st = state_with_slot();
-        let (tip, again) = wanted_tip(&mut st, Some(0));
+        let (tip, again) = wanted_tip(&mut st, Some(TipAt::Slot(0)));
         assert_eq!(tip, None);
         assert!(again.is_some_and(|d| d <= TIP_DELAY));
 
-        st.hover = Some((0, Instant::now() - TIP_DELAY));
-        let (tip, again) = wanted_tip(&mut st, Some(0));
+        st.hover = Some((TipAt::Slot(0), Instant::now() - TIP_DELAY));
+        let (tip, again) = wanted_tip(&mut st, Some(TipAt::Slot(0)));
         assert_eq!(again, None);
         let tip = tip.expect("delay elapsed");
         assert_eq!((tip.name.as_str(), tip.detail.as_deref()), ("Kiwi", Some("Cra")));
@@ -1084,14 +1249,28 @@ mod tests {
     }
 
     #[test]
+    fn closing_everything_takes_a_yes() {
+        let mut st = State::default();
+        let dofus = Some(WindowId::test(7));
+        let actions: Vec<MenuAction> =
+            confirm_close_all().into_iter().filter_map(|(_, a)| a).collect();
+        assert_eq!(actions, [MenuAction::CloseAll, MenuAction::Cancel]);
+        // "No" does nothing and gives the game back.
+        assert_eq!(pick(&mut st, MenuAction::Cancel, dofus), dofus);
+        assert!(st.events.is_empty());
+        assert_eq!(pick(&mut st, MenuAction::CloseAll, dofus), None);
+        assert_eq!(st.events, [Event::Menu(MenuAction::CloseAll)]);
+    }
+
+    #[test]
     fn menu_offers_to_close_the_head_under_the_pointer() {
         let st = state_with_slot();
         let actions = |on| -> Vec<MenuAction> {
             menu(&st, on).into_iter().filter_map(|(_, a)| a).collect()
         };
         let close = MenuAction::Close(WindowId::test(1));
-        assert_eq!(actions(Some(Hit::Slot(0))).last(), Some(&close));
-        for on in [None, Some(Hit::Grip), Some(Hit::Bar), Some(Hit::Slot(1))] {
+        assert_eq!(actions(Some(Hit::Slot(0))), [close]);
+        for on in [None, Some(Hit::Grip), Some(Hit::Bar), Some(Hit::Open), Some(Hit::Slot(1))] {
             assert!(!actions(on).contains(&close), "{on:?}");
         }
     }

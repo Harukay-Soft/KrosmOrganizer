@@ -43,7 +43,7 @@ pub use main_window::{
 };
 pub use net::https_get;
 pub use mount::send_mount_key;
-pub use movemode::{move_indicator, spawn_move_mode};
+pub use movemode::{move_indicator, refresh_indicator, spawn_move_mode};
 pub use notifications::{restore_foreground_lock, spawn_notifications, unlock_foreground};
 pub use shell::open_folder;
 pub use titles::{restore_titles, set_short_titles};

@@ -25,6 +25,63 @@ pub const DELAY_DEFAULT: u32 = 150;
 /// A click closer than this to the one before switches nothing.
 const COOLDOWN: Duration = Duration::from_millis(96);
 
+/// Size of the indicator, in percent.
+pub const SCALE_MIN: u32 = 60;
+pub const SCALE_MAX: u32 = 200;
+pub const SCALE_DEFAULT: u32 = 100;
+
+/// Where the user left the indicator, and how large. The bottom right
+/// corner is kept, so that a second line grows upwards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placement {
+    /// Screen pixels. None: the bottom right corner of the main screen.
+    pub corner: Option<(i32, i32)>,
+    pub scale: u32,
+}
+
+impl Default for Placement {
+    fn default() -> Self {
+        Self { corner: None, scale: SCALE_DEFAULT }
+    }
+}
+
+static PLACEMENT: Mutex<Placement> =
+    Mutex::new(Placement { corner: None, scale: SCALE_DEFAULT });
+/// Set once the user has moved or resized the indicator, until App reads it.
+static MOVED: AtomicBool = AtomicBool::new(false);
+
+pub fn valid_scale(percent: u32) -> u32 {
+    percent.clamp(SCALE_MIN, SCALE_MAX)
+}
+
+pub fn placement() -> Placement {
+    *PLACEMENT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// From the settings: at start, after a reset or an import.
+pub fn set_placement(new: Placement) {
+    let changed = {
+        let mut current = PLACEMENT.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::replace(&mut *current, new) != new
+    };
+    if changed {
+        platform::refresh_indicator();
+    }
+}
+
+/// From the indicator, when the user lets go of it.
+pub fn moved(new: Placement) {
+    *PLACEMENT.lock().unwrap_or_else(|e| e.into_inner()) = new;
+    MOVED.store(true, Ordering::Release);
+    if let Some(ctx) = REPAINT.get() {
+        ctx.request_repaint();
+    }
+}
+
+pub fn take_moved() -> Option<Placement> {
+    MOVED.swap(false, Ordering::AcqRel).then(placement)
+}
+
 /// The two modes, one for each game. Each has its own switch, shortcut,
 /// indicator and delay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

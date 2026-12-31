@@ -42,6 +42,10 @@ const glyphs = {
   eye_off: `<path fill-rule="evenodd" opacity=".55" d="M2 32C10 18 20 11 32 11s22 7 30 21c-8 14-18 21-30 21S10 46 2 32Z${circle(32, 32, 14)}"/><circle cx="32" cy="32" r="8" opacity=".55"/><path stroke="PAINT" stroke-width="8" stroke-linecap="round" d="M10 56L54 8"/>`,
   maximize: `<path fill="none" stroke="PAINT" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" d="M7 20V7h13M44 7h13v13M57 44v13H44M20 57H7V44"/><rect x="20" y="20" width="24" height="24" rx="4"/>`,
   about: `<path fill-rule="evenodd" d="${circle(32, 32, 28)}${circle(32, 19, 5)}${box(27, 28, 10, 22, 4)}"/>`,
+  // The overlay's two buttons: white, tinted by the app. Drawn as pictures so
+  // they stay smooth at every size of the bar.
+  overlay_open: `<path fill="none" stroke="WHITE" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" d="M25 12H8V56H52V39M30 34L55 9M39 8H56V25"/>`,
+  overlay_cross: `<path fill="none" stroke="WHITE" stroke-width="12" stroke-linecap="round" d="M15 15L49 49M49 15L15 49"/>`,
 };
-const svg = (body) => `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="-2 -2 68 68"><defs><linearGradient id="g" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#8fe9ff"/><stop offset="1" stop-color="#d24fbb"/></linearGradient></defs><g fill="url(#g)">${body.replaceAll('PAINT', 'url(#g)')}</g></svg>\n`;
+const svg = (body) => `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="-2 -2 68 68"><defs><linearGradient id="g" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#8fe9ff"/><stop offset="1" stop-color="#d24fbb"/></linearGradient></defs><g fill="url(#g)">${body.replaceAll('PAINT', 'url(#g)').replaceAll('WHITE', '#fff')}</g></svg>\n`;
 for (const [name, body] of Object.entries(glyphs)) fs.writeFileSync(path.join(__dirname, `${name}.svg`), svg(body));

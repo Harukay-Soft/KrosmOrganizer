@@ -17,7 +17,7 @@ Le multicompte Dofus 3 et Dofus Rétro, dans une seule fenêtre.
 
 <img src="visuels/fonctions.png" width="100%" alt="Dofus 3 et Dofus Rétro en même temps ; autofocus Rétro ; overlay ; mode quêtes (Dofus 3) et mode déplacement (Rétro) : un clic passe à la fenêtre suivante ; monture en un bouton sur Rétro">
 
-L'autofocus réagit au combat, au message privé, au groupe, à l'échange, au craft, au défi et au percepteur, réglable personnage par personnage. L'overlay est cliquable. Une même touche peut servir aux deux modes : seul le jeu au premier plan réagit.
+L'autofocus réagit au combat, au message privé, au groupe, à l'échange, au craft, au défi et au percepteur, réglable personnage par personnage. L'overlay est cliquable et redimensionnable : un bouton rouvre l'application, un autre ferme tous les personnages après confirmation. Une même touche peut servir aux deux modes : seul le jeu au premier plan réagit.
 
 ## Et aussi
 

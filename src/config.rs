@@ -77,6 +77,16 @@ pub struct StoredConfig {
     /// existing users see it once too.
     #[serde(default)]
     pub welcome_seen: bool,
+    /// The offer to hide in the notification area, made at the first
+    /// activation, has been answered.
+    #[serde(default)]
+    pub tray_prompt_seen: bool,
+    /// Bottom right corner and size (percent) of the move and quest modes'
+    /// indicator. None until the user drags it.
+    #[serde(default)]
+    pub indicator_pos: Option<(i32, i32)>,
+    #[serde(default = "default_indicator_scale")]
+    pub indicator_scale: u32,
     /// Autofocus and auto-accept (`crate::notify`).
     #[serde(default)]
     pub autofocus: notify::Prefs,
@@ -144,6 +154,10 @@ pub fn valid_ui_scale(percent: u32) -> u32 {
 
 fn default_move_delay() -> u32 {
     crate::movemode::DELAY_DEFAULT
+}
+
+fn default_indicator_scale() -> u32 {
+    crate::movemode::SCALE_DEFAULT
 }
 
 fn default_true() -> bool {
@@ -251,6 +265,9 @@ mod tests {
             overlay_pos: Some((-900, 12)),
             update_check: Some(true),
             welcome_seen: true,
+            tray_prompt_seen: true,
+            indicator_pos: Some((1900, 1000)),
+            indicator_scale: 130,
             autofocus: notify::Prefs {
                 auto_accept: true,
                 disabled: vec![notify::Kind::Craft],
@@ -331,6 +348,9 @@ mod tests {
         assert_eq!(obj.remove("overlay_pos"), Some(serde_json::Value::Null));
         assert_eq!(obj.remove("update_check"), Some(serde_json::Value::Null));
         assert_eq!(obj.remove("welcome_seen"), Some(serde_json::json!(false)));
+        assert_eq!(obj.remove("tray_prompt_seen"), Some(serde_json::json!(false)));
+        assert_eq!(obj.remove("indicator_pos"), Some(serde_json::Value::Null));
+        assert_eq!(obj.remove("indicator_scale"), Some(serde_json::json!(100)));
         assert_eq!(
             obj.remove("autofocus"),
             Some(serde_json::to_value(notify::Prefs::default()).unwrap())
@@ -392,6 +412,9 @@ mod tests {
             "overlay_pos",
             "update_check",
             "welcome_seen",
+            "tray_prompt_seen",
+            "indicator_pos",
+            "indicator_scale",
             "autofocus",
         ] {
             obj.remove(key);

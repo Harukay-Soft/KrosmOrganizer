@@ -54,6 +54,24 @@ pub fn paint_close(ui: &egui::Ui, rect: Rect, hovered: bool) {
     }
 }
 
+/// The red square of the overlay's close-all button, smaller than the room
+/// that answers its clicks, so it weighs no more than the picture above the
+/// dots. Returns where it went, for its cross.
+pub fn paint_close_square(painter: &egui::Painter, rect: Rect, hovered: bool) -> Rect {
+    let side = (rect.width() * 0.72).round().max(7.0);
+    // On whole points: a picture half a pixel off blurs.
+    let inset = ((rect.width() - side) / 2.0).round();
+    let square = Rect::from_min_size(rect.min + Vec2::splat(inset), Vec2::splat(side));
+    painter.rect(
+        square,
+        CornerRadius::same((side * 0.15).round() as u8),
+        if hovered { OFF } else { OFF_FILL },
+        Stroke::new(1.0, OFF),
+        StrokeKind::Inside,
+    );
+    square
+}
+
 const INVITE_FONT: f32 = 13.5;
 
 fn invite_galley(ui: &egui::Ui, label: &str, color: Color32) -> std::sync::Arc<egui::Galley> {

@@ -2,7 +2,7 @@
   "main": {
     "game_retro": "Dofus Rétro",
     "invite": "Inviter",
-    "invite_hint": "Copie « /invite %{name} »",
+    "invite_hint": "Copie « /invite %{name} »",
     "invite_copied": "Copié : colle-le dans le chat du jeu (Ctrl+V)",
     "copy_failed": "La copie a échoué",
     "close_one": "Fermer %{name}",
@@ -20,7 +20,8 @@
     "pick_class": "Choisir la classe",
     "no_class": "Aucune icône",
     "mode_key": "Raccourci : %{key}",
-    "mode_no_key": "Aucune touche attribuée : choisis-en une dans les paramètres, onglet %{tab}."
+    "mode_no_key": "Aucune touche attribuée : choisis-en une dans les paramètres, onglet %{tab}.",
+    "mount_sent": "%{name} : monter / descendre envoyé"
   },
   "theme": {
     "krosmoz": "Krosmoz",
@@ -37,7 +38,9 @@
     "tooltip_theme": "Changer de thème",
     "tooltip_lang": "Langue",
     "tooltip_refresh": "Rafraîchir",
-    "tooltip_settings": "Réglages"
+    "tooltip_settings": "Réglages",
+    "tooltip_pin": "Toujours au premier plan : désactivé",
+    "tooltip_pin_off": "Toujours au premier plan : activé"
   },
   "settings": {
     "file_name": "krosmorganizer-reglages.json",
@@ -57,11 +60,9 @@
     "close_shortcut_hint": "Maintiens la touche choisie avec le raccourci d'un personnage pour fermer son client. Recommence dans les 5 s pour forcer un client bloqué.",
     "close_modifier": "Touche",
     "hide_to_tray": "Ranger dans la zone de notification",
-    "hide_to_tray_hint": "« – » et « Activé » rangent la fenêtre près de l'horloge. Décoché : « – » réduit dans la barre des tâches et « Activé » laisse la fenêtre ouverte.",
-    "always_on_top": "Toujours au premier plan",
-    "always_on_top_hint": "La fenêtre reste au-dessus de Dofus et des autres fenêtres.",
+    "hide_to_tray_hint": "« × », « – » et « Activé » rangent la fenêtre près de l'horloge (quitter : clic droit sur l'icône). Décoché : « × » ferme, « – » réduit.",
     "overlay": "Overlay des personnages",
-    "overlay_hint": "Une petite barre reste au-dessus de Dofus et surligne le personnage actif. Clic sur une tête pour changer de personnage, clic droit pour ces options.",
+    "overlay_hint": "Une petite barre reste au-dessus de Dofus et surligne le personnage actif. Clic sur une tête pour changer de personnage, clic droit pour le fermer. Clic droit sur la poignée pour les options.",
     "close": "Fermer",
     "update_check": "Vérifier les mises à jour au démarrage",
     "update_check_hint": "KrosmOrganizer demande à GitHub si une nouvelle version est sortie. Aucune information sur toi ni sur tes comptes n'est envoyée.",
@@ -99,7 +100,7 @@
     "need_active": "Active d'abord KrosmOrganizer.",
     "shortcut": "Raccourci",
     "overlay": "Afficher l'overlay",
-    "overlay_hint": "En bas à droite de l'écran : vert tant que le mode est actif, rouge pendant 3 s à la désactivation.",
+    "overlay_hint": "En bas à droite par défaut : vert tant que le mode est actif, rouge pendant 3 s à la désactivation. Glisse-le pour le déplacer, tire son coin inférieur droit pour sa taille.",
     "delay": "Délai de changement de page",
     "indicator_on": "Mode déplacement / Quêtes activé",
     "indicator_off": "Mode déplacement / Quêtes désactivé",
@@ -118,7 +119,10 @@
     "always": "Toujours",
     "open_main": "Ouvrir KrosmOrganizer",
     "disable": "Désactiver l'overlay",
-    "close": "Fermer %{name}"
+    "close": "Fermer %{name}",
+    "close_all_ask": "Fermer tous les personnages ?",
+    "close_all_yes": "Oui, tout fermer",
+    "close_all_no": "Non"
   },
   "about": {
     "ankama_credit": "Illustrations © Ankama Studio. Dofus est une marque d'Ankama — tous droits réservés.",
@@ -194,7 +198,7 @@
     "accept": "Accepter les demandes de mes persos",
     "accept_hint": "Accepte directement via la notification, sans changer de fenêtre.",
     "return": "Puis revenir au demandeur",
-    "need": "À vérifier : toutes les notifications activées dans Dofus Rétro (dont « Notifications en arrière-plan ») et « Ne pas déranger » / mode concentration désactivé dans Windows.",
+    "need": "À vérifier : toutes les notifications activées dans Dofus Rétro (dont « Notifications en arrière-plan ») et « Ne pas déranger » / mode concentration désactivé dans Windows.",
     "denied": "Windows refuse l'accès aux notifications : Paramètres → Confidentialité et sécurité → Notifications.",
     "last": "Dernière : %{kind} → %{name} (%{outcome})",
     "accepted": "acceptée",
@@ -228,5 +232,11 @@
     "windows": "Dans Windows : Paramètres → Système → Notifications activées (Dofus compris), « Ne pas déranger » désactivé.",
     "access": "Dans Windows : Paramètres → Confidentialité et sécurité → Notifications, accès autorisé.",
     "ok": "J'ai compris"
+  },
+  "tray_prompt": {
+    "title": "Ranger près de l'horloge ?",
+    "body": "Les prochaines fois, « Activé », « × » et « – » rangeront KrosmOrganizer dans la zone de notification.\n\nModifiable dans les réglages.",
+    "no": "Non merci",
+    "yes": "Oui"
   }
 }

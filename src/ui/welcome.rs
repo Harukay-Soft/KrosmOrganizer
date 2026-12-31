@@ -109,7 +109,15 @@ pub fn draw(ctx: &egui::Context, app: &mut App) {
         .fixed_pos(screen_rect.left_top())
         .show(ctx, |ui| {
             // Swallows every click around the card: only the button closes it.
-            ui.interact(screen_rect, egui::Id::unique("welcome_backdrop"), Sense::click());
+            // It covers the title bar, so it takes over moving the window.
+            let drag = ui.interact(
+                screen_rect,
+                egui::Id::unique("welcome_backdrop"),
+                Sense::click_and_drag(),
+            );
+            if drag.drag_started() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
             let painter = ui.painter();
             painter.rect_filled(screen_rect, CornerRadius::same(14), backdrop);
             painter.rect(

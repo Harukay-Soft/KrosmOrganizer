@@ -391,18 +391,6 @@ fn draw_options(ui: &mut egui::Ui, ctx: &egui::Context, theme: Theme, app: &mut 
                     app.set_shorten_titles(short);
                 }
             }
-            ui.add_space(12.0);
-            let mut on_top = app.always_on_top();
-            if option_row(
-                ui,
-                theme,
-                "on_top",
-                &mut on_top,
-                &t!("settings.always_on_top"),
-                &t!("settings.always_on_top_hint"),
-            ) {
-                app.set_always_on_top(ctx, on_top);
-            }
             if platform::HAS_AUTOSTART {
                 ui.add_space(12.0);
                 let mut with_system = app.autostart();

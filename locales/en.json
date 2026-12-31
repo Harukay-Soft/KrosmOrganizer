@@ -20,7 +20,8 @@
     "pick_class": "Choose the class",
     "no_class": "No icon",
     "mode_key": "Shortcut: %{key}",
-    "mode_no_key": "No key assigned: pick one in the settings, %{tab} tab."
+    "mode_no_key": "No key assigned: pick one in the settings, %{tab} tab.",
+    "mount_sent": "%{name}: mount / dismount sent"
   },
   "theme": {
     "krosmoz": "Krosmoz",
@@ -37,7 +38,9 @@
     "tooltip_theme": "Toggle theme",
     "tooltip_lang": "Language",
     "tooltip_refresh": "Refresh",
-    "tooltip_settings": "Settings"
+    "tooltip_settings": "Settings",
+    "tooltip_pin": "Always on top: off",
+    "tooltip_pin_off": "Always on top: on"
   },
   "settings": {
     "file_name": "krosmorganizer-settings.json",
@@ -57,11 +60,9 @@
     "close_shortcut_hint": "Hold the chosen key with a character's shortcut to close its client. Do it again within 5 s to force a frozen client.",
     "close_modifier": "Key",
     "hide_to_tray": "Hide in the notification area",
-    "hide_to_tray_hint": "“–” and “Enabled” hide the window near the clock. Off: “–” minimizes to the taskbar and “Enabled” leaves the window open.",
-    "always_on_top": "Always on top",
-    "always_on_top_hint": "The window stays above Dofus and every other window.",
+    "hide_to_tray_hint": "“×”, “–” and “Enabled” hide the window by the clock (to quit: right-click the icon). Unticked: “×” closes, “–” minimizes.",
     "overlay": "Character overlay",
-    "overlay_hint": "A small bar stays above Dofus and highlights the active character. Click a head to switch character, right-click for these options.",
+    "overlay_hint": "A small bar stays above Dofus and highlights the active character. Click a head to switch character, right-click it to close it. Right-click the grip for the options.",
     "close": "Close",
     "update_check": "Check for updates at startup",
     "update_check_hint": "KrosmOrganizer asks GitHub whether a new version is out. Nothing about you or your accounts is sent.",
@@ -99,7 +100,7 @@
     "need_active": "Activate KrosmOrganizer first.",
     "shortcut": "Shortcut",
     "overlay": "Show overlay",
-    "overlay_hint": "Bottom right of the screen: green while the mode is on, red for 3 s when turned off.",
+    "overlay_hint": "Bottom right by default: green while the mode is on, red for 3 s when it goes off. Drag it to move it, pull its bottom right corner to resize it.",
     "delay": "Page switch delay",
     "indicator_on": "Move / Quest mode on",
     "indicator_off": "Move / Quest mode off",
@@ -118,7 +119,10 @@
     "always": "Always",
     "open_main": "Open KrosmOrganizer",
     "disable": "Disable overlay",
-    "close": "Close %{name}"
+    "close": "Close %{name}",
+    "close_all_ask": "Close all characters?",
+    "close_all_yes": "Yes, close all",
+    "close_all_no": "No"
   },
   "about": {
     "ankama_credit": "Illustrations © Ankama Studio. Dofus is a trademark of Ankama — all rights reserved.",
@@ -228,5 +232,11 @@
     "windows": "In Windows: Settings → System → Notifications on (Dofus included), “Do not disturb” off.",
     "access": "In Windows: Settings → Privacy & security → Notifications, access allowed.",
     "ok": "Got it"
+  },
+  "tray_prompt": {
+    "title": "Hide by the clock?",
+    "body": "From now on, “Enabled”, “×” and “–” will put KrosmOrganizer in the notification area.\n\nYou can change this in the settings.",
+    "no": "No thanks",
+    "yes": "Yes"
   }
 }

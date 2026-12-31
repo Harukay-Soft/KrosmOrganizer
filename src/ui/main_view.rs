@@ -132,6 +132,7 @@ fn draw_toast(ctx: &egui::Context, theme: Theme, app: &App) {
         Toast::FileFailed => t!("settings.file_failed"),
         Toast::Imported => t!("settings.imported"),
         Toast::Reset => t!("settings.reset_done"),
+        Toast::MountSent => t!("main.mount_sent", name = app.mount_name()),
     };
     let left = until.saturating_duration_since(std::time::Instant::now());
     if left.is_zero() {
@@ -441,7 +442,13 @@ fn draw_account_list(
 ) {
     let mut row_action: Option<RowAction> = None;
 
-    egui_dnd::dnd(ui, egui::Id::unique(("accounts_dnd", game))).show_vec(
+    // The whole row drags: a slightly shaky click must stay a click.
+    let drag = egui_dnd::DragDropConfig {
+        click_tolerance: 6.0,
+        click_tolerance_timeout: std::time::Duration::from_millis(400),
+        ..egui_dnd::DragDropConfig::mouse()
+    };
+    egui_dnd::dnd(ui, egui::Id::unique(("accounts_dnd", game))).with_mouse_config(drag).show_vec(
         list,
         |ui, w, handle, _state| {
             let in_conflict = app
@@ -469,7 +476,7 @@ fn draw_account_list(
             RowAction::CloseClicked { hwnd } => crate::close::request(hwnd),
             RowAction::InviteClicked { slot } => app.copy_invite(&slot),
             // One click, one Shift+D, to this client alone.
-            RowAction::MountClicked { hwnd } => platform::send_mount_key(hwnd),
+            RowAction::MountClicked { slot, hwnd } => app.send_mount(hwnd, &slot),
             RowAction::RowClicked { slot, hwnd } => {
                 platform::focus_window(hwnd);
                 app.set_cycle_current(slot);
@@ -484,7 +491,7 @@ enum RowAction {
     HeadPicked { slot: SlotKey, head: Option<&'static str> },
     RowClicked { slot: SlotKey, hwnd: WindowId },
     NoticeClicked { slot: SlotKey, kind: Kind },
-    MountClicked { hwnd: WindowId },
+    MountClicked { slot: SlotKey, hwnd: WindowId },
     CloseClicked { hwnd: WindowId },
     InviteClicked { slot: SlotKey },
 }
@@ -514,15 +521,15 @@ fn draw_account_row(
     let mut cut_name: Option<egui::Rect> = None;
 
     let behind = ui.painter().add(egui::Shape::Noop);
-    let frame_resp = Frame::new()
+    let mut frame_resp = None;
+    handle.show_drag_cursor_on_hover(false).ui(ui, |ui| {
+        let shown = Frame::new()
         .inner_margin(Margin::symmetric(13, 6))
         .show(ui, |ui| {
             // 24 inner_margin + 2 stroke = egui::Frame outer overhead.
             ui.set_min_width(avail_width - 26.0);
             ui.horizontal(|ui| {
-                handle.ui(ui, |ui| {
-                    draw_drag_handle(ui, theme);
-                });
+                draw_drag_handle(ui, theme);
                 ui.add_space(4.0);
                 // The 32 px are reserved with or without a head: this frame
                 // uses a 4 px vertical margin sized for it.
@@ -595,6 +602,10 @@ fn draw_account_row(
             });
         });
 
+        frame_resp = Some(shown);
+    });
+    let frame_resp = frame_resp?;
+
     let tint = in_conflict.then_some(widgets::OFF);
     let pane = widgets::glass(theme, frame_resp.response.rect, 14.0, tint, prior_hovered);
     ui.painter().set(behind, egui::Shape::Vec(pane));
@@ -660,7 +671,9 @@ fn draw_account_row(
 
     if mount_hovered {
         row_resp.clone().on_hover_text_at_pointer(t!("main.mount"));
-        return row_resp.clicked().then_some(RowAction::MountClicked { hwnd: w.hwnd });
+        return row_resp
+            .clicked()
+            .then(|| RowAction::MountClicked { slot: w.slot_key.clone(), hwnd: w.hwnd });
     }
 
     // The row lies over the head and takes its clicks: told apart by position.
@@ -1053,14 +1066,14 @@ pub(super) fn binding_pill(
     };
     let has_binding = binding.is_some();
 
-    let font = egui::FontId::monospace(13.0);
+    let font = egui::FontId::monospace(14.0);
     let inner = ui.ctx().fonts_mut(|f| {
         f.layout_no_wrap(label.clone(), font.clone(), Color32::WHITE)
             .size()
     });
-    let pad = Vec2::new(8.0, 4.0);
+    let pad = Vec2::new(9.0, 5.0);
     let pill_size = Vec2::new(inner.x + pad.x * 2.0, inner.y + pad.y * 2.0)
-        .max(Vec2::new(44.0, 20.0));
+        .max(Vec2::new(52.0, 24.0));
 
     let (rect, response) = ui.allocate_exact_size(pill_size, Sense::click());
 
@@ -1121,28 +1134,27 @@ fn draw_conflict_banner(ui: &mut egui::Ui, theme: Theme, conflicts: &HashSet<Tri
 /// Panel width 360 minus the panel margins (24) and the banner's margins
 /// and stroke (22).
 fn pill_colors(theme: Theme, has_binding: bool, hovered: bool) -> (Color32, Color32, Color32) {
-    let (bg_set, bg_unset, border_set, border_unset, txt_set, txt_unset) = match theme {
+    // A full rim in the theme's accent, so that the keys and what may be
+    // clicked to set one stand out from their rows.
+    let accent = widgets::accent(theme);
+    let (bg_set, bg_unset, txt_set, txt_unset) = match theme {
         Theme::Dark | Theme::Black => (
-            Color32::from_rgb(0x19, 0x13, 0x2C),
-            Color32::TRANSPARENT,
-            Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x14),
-            Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x22),
-            Color32::from_rgb(0xD6, 0xE6, 0xFF),
-            theme::TEXT_TERTIARY_DARK,
+            Color32::from_rgb(0x2B, 0x22, 0x4C),
+            Color32::from_rgb(0x15, 0x10, 0x26),
+            Color32::WHITE,
+            theme::TEXT_SECONDARY_DARK,
         ),
         Theme::Light => (
-            Color32::from_rgb(0xD6, 0xE0, 0xF6),
-            Color32::TRANSPARENT,
-            Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 0x10),
-            Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 0x22),
-            Color32::from_rgb(0x2A, 0x36, 0x60),
-            theme::TEXT_TERTIARY_LIGHT,
+            Color32::WHITE,
+            Color32::from_rgb(0xE9, 0xEE, 0xFB),
+            Color32::from_rgb(0x14, 0x1C, 0x40),
+            theme::TEXT_SECONDARY_LIGHT,
         ),
     };
     let (bg, border, txt) = if has_binding {
-        (bg_set, border_set, txt_set)
+        (bg_set, accent, txt_set)
     } else {
-        (bg_unset, border_unset, txt_unset)
+        (bg_unset, accent.gamma_multiply(0.65), txt_unset)
     };
     if hovered {
         let bg_h = mix(bg, Color32::WHITE, 0.06);

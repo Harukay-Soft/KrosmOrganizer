@@ -35,6 +35,7 @@ pub enum Toast {
     FileFailed,
     Imported,
     Reset,
+    MountSent,
 }
 
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
@@ -257,6 +258,12 @@ pub struct App {
     update_prompt: bool,
     /// False while the first-launch card (`ui::welcome`) is on screen.
     welcome_seen: bool,
+    tray_prompt_seen: bool,
+    /// The offer to hide in the notification area is on screen.
+    tray_prompt: bool,
+    indicator: movemode::Placement,
+    /// Character the last mount toast names.
+    mount_name: String,
     /// Answer of the check running in the background.
     update_rx: Option<Receiver<Option<Version>>>,
     /// A check was started this launch: one per launch, whatever the
@@ -324,6 +331,8 @@ struct Settings {
     update_prompt: bool,
     update_check: bool,
     welcome_seen: bool,
+    tray_prompt_seen: bool,
+    indicator: movemode::Placement,
     autofocus: notify::Prefs,
     activate_on_launch: bool,
     ui_scale: u32,
@@ -340,7 +349,7 @@ struct Settings {
 
 impl Settings {
     fn from_stored(stored: Option<StoredConfig>) -> Self {
-        let shortcuts_only_in_dofus = stored.as_ref().is_some_and(|c| c.shortcuts_only_in_dofus);
+        let shortcuts_only_in_dofus = stored.as_ref().is_none_or(|c| c.shortcuts_only_in_dofus);
         let close_shortcut = stored.as_ref().is_some_and(|c| c.close_shortcut);
         // A config copied from the other system may name a modifier this one
         // doesn't offer.
@@ -350,7 +359,7 @@ impl Settings {
             .filter(|m| platform::CLOSE_MODIFIERS.contains(m))
             .unwrap_or(platform::CLOSE_MODIFIERS[0]);
         let minimize_to_taskbar = !stored.as_ref().is_some_and(|c| c.hide_to_tray);
-        let always_on_top = stored.as_ref().is_none_or(|c| c.always_on_top);
+        let always_on_top = stored.as_ref().is_some_and(|c| c.always_on_top);
         let window_pos = stored.as_ref().and_then(|c| c.window_pos);
         let overlay_enabled = stored.as_ref().is_none_or(|c| c.overlay_enabled);
         let overlay_layout = stored.as_ref().map_or_else(Layout::default, |c| c.overlay_layout);
@@ -364,6 +373,13 @@ impl Settings {
         let update_prompt = stored.as_ref().is_none_or(|c| c.update_check.is_none());
         let update_check = stored.as_ref().and_then(|c| c.update_check).unwrap_or(false);
         let welcome_seen = stored.as_ref().is_some_and(|c| c.welcome_seen);
+        let tray_prompt_seen = stored.as_ref().is_some_and(|c| c.tray_prompt_seen);
+        let indicator = stored.as_ref().map_or_else(movemode::Placement::default, |c| {
+            movemode::Placement {
+                corner: c.indicator_pos,
+                scale: movemode::valid_scale(c.indicator_scale),
+            }
+        });
         let autofocus = stored.as_ref().map(|c| c.autofocus.clone()).unwrap_or_default();
         let activate_on_launch = stored.as_ref().is_some_and(|c| c.activate_on_launch);
         let ui_scale = stored.as_ref().map_or(125, |c| config::valid_ui_scale(c.ui_scale));
@@ -409,7 +425,7 @@ impl Settings {
         if let Some(key) = quest_key {
             bindings.insert(BindingTarget::QuestMode, key);
         }
-        Self { theme, lang, bindings, cycle_order, title_regex, shortcuts_only_in_dofus, close_shortcut, close_modifier, minimize_to_taskbar, always_on_top, window_pos, overlay_enabled, overlay_layout, overlay_display, overlay_visibility, overlay_head, overlay_pos, update_prompt, update_check, welcome_seen, autofocus, activate_on_launch, ui_scale, shorten_titles, retro_icons, retro_exe, unity_exe, maximize_retro, mode_overlay, mode_delay_ms, main_character }
+        Self { theme, lang, bindings, cycle_order, title_regex, shortcuts_only_in_dofus, close_shortcut, close_modifier, minimize_to_taskbar, always_on_top, window_pos, overlay_enabled, overlay_layout, overlay_display, overlay_visibility, overlay_head, overlay_pos, update_prompt, update_check, welcome_seen, tray_prompt_seen, indicator, autofocus, activate_on_launch, ui_scale, shorten_titles, retro_icons, retro_exe, unity_exe, maximize_retro, mode_overlay, mode_delay_ms, main_character }
     }
 }
 
@@ -443,12 +459,13 @@ impl App {
         // Load persisted config if any (silently falls back to defaults).
         let config_path = config::default_path();
         let stored = config_path.as_ref().and_then(|p| config::load(p));
-        let Settings { theme, lang, bindings, cycle_order, title_regex, shortcuts_only_in_dofus, close_shortcut, close_modifier, minimize_to_taskbar, always_on_top, window_pos, overlay_enabled, overlay_layout, overlay_display, overlay_visibility, overlay_head, overlay_pos, update_prompt, update_check, welcome_seen, autofocus, activate_on_launch, ui_scale, shorten_titles, retro_icons, retro_exe, unity_exe, maximize_retro, mode_overlay, mode_delay_ms, main_character } = Settings::from_stored(stored);
+        let Settings { theme, lang, bindings, cycle_order, title_regex, shortcuts_only_in_dofus, close_shortcut, close_modifier, minimize_to_taskbar, always_on_top, window_pos, overlay_enabled, overlay_layout, overlay_display, overlay_visibility, overlay_head, overlay_pos, update_prompt, update_check, welcome_seen, tray_prompt_seen, indicator, autofocus, activate_on_launch, ui_scale, shorten_titles, retro_icons, retro_exe, unity_exe, maximize_retro, mode_overlay, mode_delay_ms, main_character } = Settings::from_stored(stored);
         cc.egui_ctx.add_plugin(ui::shadow::TextShadow);
         for mode in Mode::ALL {
             movemode::set_show_indicator(mode, mode_overlay[mode as usize]);
             movemode::set_delay(mode, mode_delay_ms[mode as usize]);
         }
+        movemode::set_placement(indicator);
         movemode::init(cc.egui_ctx.clone());
         overlay::init_toggle(cc.egui_ctx.clone());
         // Before the watcher starts: its first scan already applies it.
@@ -549,6 +566,10 @@ impl App {
             update_check,
             update_prompt,
             welcome_seen,
+            tray_prompt_seen,
+            tray_prompt: false,
+            indicator,
+            mount_name: String::new(),
             update_rx: None,
             update_started: false,
             update_found: None,
@@ -923,6 +944,27 @@ impl App {
         self.set_active(true);
         if self.activate_puts_away() {
             self.put_away(ctx);
+        } else if !self.tray_prompt_seen {
+            // Offered once, at the first activation.
+            self.tray_prompt = true;
+        }
+    }
+
+    pub fn tray_prompt_open(&self) -> bool {
+        self.tray_prompt && !self.welcome_open() && !self.update_prompt_open()
+    }
+
+    /// Yes switches the option on and puts the window away at once, as
+    /// "Activate" will from now on.
+    pub fn answer_tray_prompt(&mut self, ctx: &egui::Context, accept: bool) {
+        self.tray_prompt = false;
+        self.tray_prompt_seen = true;
+        self.mark_dirty();
+        if accept {
+            self.set_minimize_to_taskbar(false);
+            if self.is_active {
+                self.put_away(ctx);
+            }
         }
     }
 
@@ -1052,6 +1094,16 @@ impl App {
         self.put_away(ctx);
     }
 
+    /// The header's cross: hides by the clock for those who asked for it,
+    /// quits otherwise.
+    pub fn close_button(&self, ctx: &egui::Context) {
+        if self.minimize_to_taskbar {
+            self.request_close(ctx);
+        } else {
+            self.put_away(ctx);
+        }
+    }
+
     pub fn request_close(&self, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
@@ -1157,6 +1209,18 @@ impl App {
     }
 
     /// Copies the command that invites `name`, for the user to paste.
+    /// One click, one Shift+D, to this client alone. The toast names what
+    /// was sent, not the mount's state: the game is never read.
+    pub fn send_mount(&mut self, window: WindowId, name: &str) {
+        platform::send_mount_key(window);
+        self.mount_name = name.to_string();
+        self.show_toast(Toast::MountSent);
+    }
+
+    pub fn mount_name(&self) -> &str {
+        &self.mount_name
+    }
+
     pub fn copy_invite(&mut self, name: &str) {
         let copied = platform::set_clipboard(&format!("/invite {name}"));
         self.show_toast(if copied { Toast::InviteCopied } else { Toast::CopyFailed });
@@ -1341,6 +1405,9 @@ impl App {
                     Self::bring_back(ctx);
                 }
                 overlay::Event::Menu(overlay::MenuAction::Disable) => self.set_overlay_enabled(false),
+                overlay::Event::Menu(overlay::MenuAction::CloseAll) => self.close_all(),
+                // Never queued: "No" changes nothing.
+                overlay::Event::Menu(overlay::MenuAction::Cancel) => {}
                 overlay::Event::Menu(overlay::MenuAction::Close(window)) => {
                     crate::close::request(window);
                 }
@@ -1542,6 +1609,10 @@ impl App {
         self.update_check = new.update_check;
         self.update_prompt = new.update_prompt;
         self.welcome_seen = new.welcome_seen;
+        self.tray_prompt_seen = new.tray_prompt_seen;
+        self.tray_prompt = false;
+        self.indicator = new.indicator;
+        movemode::set_placement(new.indicator);
         self.title_regex = new.title_regex;
         self.retro_icons = new.retro_icons;
         // Where the client was last seen is not a choice: kept.
@@ -1595,6 +1666,9 @@ impl App {
             overlay_pos: self.overlay_pos,
             update_check: Some(self.update_check),
             welcome_seen: self.welcome_seen,
+            tray_prompt_seen: self.tray_prompt_seen,
+            indicator_pos: self.indicator.corner,
+            indicator_scale: self.indicator.scale,
             autofocus: self.autofocus.clone(),
             activate_on_launch: self.activate_on_launch,
             shorten_titles: self.shorten_titles,
@@ -1704,6 +1778,9 @@ impl App {
         if self.welcome_open() {
             desired = desired.max(TITLE_BAR + ui::welcome::card_height(ctx) + 20.0);
         }
+        if self.tray_prompt_open() {
+            desired = desired.max(ui::update::tray_card_height(ctx) + 20.0);
+        }
         if self.update_prompt_open() {
             desired = desired.max(ui::update::prompt_card_height(ctx) + 20.0);
         }
@@ -1778,6 +1855,10 @@ impl eframe::App for App {
                 ctx.request_repaint();
             }
         }
+        if let Some(moved) = movemode::take_moved() {
+            self.indicator = moved;
+            self.mark_dirty();
+        }
         if overlay::take_toggle() {
             self.set_overlay_enabled(!self.overlay_enabled);
         }
@@ -1845,6 +1926,7 @@ impl eframe::App for App {
         // Above the settings card, which can ask for a shortcut too.
         ui::capture::draw(ctx, self);
         ui::update::draw_prompt(ctx, self);
+        ui::update::draw_tray_prompt(ctx, self);
         ui::welcome::draw(ctx, self);
 
         if self.overlay_wanted() {

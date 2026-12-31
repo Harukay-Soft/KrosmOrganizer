@@ -27,18 +27,23 @@ const BANNER_GAP_BELOW: f32 = 10.0;
 /// Title and body, wrapped to the card. Laid out rather than left to egui
 /// so that the card, and the window under it, take exactly their height
 /// in every language.
-fn prompt_text(ctx: &egui::Context, theme: Theme) -> (Arc<Galley>, Arc<Galley>) {
+fn prompt_text(
+    ctx: &egui::Context,
+    theme: Theme,
+    title: String,
+    body: String,
+) -> (Arc<Galley>, Arc<Galley>) {
     let wrap = CARD_WIDTH - 2.0 * PAD_X;
     ctx.fonts_mut(|f| {
         (
             f.layout(
-                t!("update.prompt_title").to_string(),
+                title,
                 egui::FontId::proportional(16.0),
                 theme::text_primary(theme),
                 wrap,
             ),
             f.layout(
-                t!("update.prompt_body").to_string(),
+                body,
                 egui::FontId::proportional(13.5),
                 theme::text_secondary(theme),
                 wrap,
@@ -51,9 +56,24 @@ fn card_height(title: &Galley, body: &Galley) -> f32 {
     PAD_Y + title.size().y + TITLE_GAP + body.size().y + BODY_GAP + BUTTON_HEIGHT + PAD_Y
 }
 
+fn update_text(ctx: &egui::Context, theme: Theme) -> (Arc<Galley>, Arc<Galley>) {
+    let title = t!("update.prompt_title").to_string();
+    prompt_text(ctx, theme, title, t!("update.prompt_body").to_string())
+}
+
+fn tray_text(ctx: &egui::Context, theme: Theme) -> (Arc<Galley>, Arc<Galley>) {
+    let title = t!("tray_prompt.title").to_string();
+    prompt_text(ctx, theme, title, t!("tray_prompt.body").to_string())
+}
+
 /// Height of the question's card, for `App::apply_dynamic_height`.
 pub fn prompt_card_height(ctx: &egui::Context) -> f32 {
-    let (title, body) = prompt_text(ctx, Theme::Dark);
+    let (title, body) = update_text(ctx, Theme::Dark);
+    card_height(&title, &body)
+}
+
+pub fn tray_card_height(ctx: &egui::Context) -> f32 {
+    let (title, body) = tray_text(ctx, Theme::Dark);
     card_height(&title, &body)
 }
 
@@ -64,12 +84,39 @@ pub fn draw_prompt(ctx: &egui::Context, app: &mut App) {
         return;
     }
     let theme = app.theme();
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        app.answer_update_prompt(ctx, false);
+    let text = update_text(ctx, theme);
+    let labels = (t!("update.prompt_no"), t!("update.prompt_yes"));
+    if let Some(check) = question(ctx, theme, "update_prompt", text, labels) {
+        app.answer_update_prompt(ctx, check);
+    }
+}
+
+/// The offer to hide in the notification area, at the first activation.
+pub fn draw_tray_prompt(ctx: &egui::Context, app: &mut App) {
+    if !app.tray_prompt_open() {
         return;
     }
+    let theme = app.theme();
+    let text = tray_text(ctx, theme);
+    let labels = (t!("tray_prompt.no"), t!("tray_prompt.yes"));
+    if let Some(accept) = question(ctx, theme, "tray_prompt", text, labels) {
+        app.answer_tray_prompt(ctx, accept);
+    }
+}
 
-    let (title, body) = prompt_text(ctx, theme);
+/// A card over the whole window with two buttons. `Some(true)` for the
+/// highlighted one; Escape answers the other.
+fn question(
+    ctx: &egui::Context,
+    theme: Theme,
+    id: &str,
+    (title, body): (Arc<Galley>, Arc<Galley>),
+    (no_label, yes_label): (std::borrow::Cow<'_, str>, std::borrow::Cow<'_, str>),
+) -> Option<bool> {
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        return Some(false);
+    }
+
     let screen_rect = ctx.content_rect();
     let card = Rect::from_center_size(
         screen_rect.center(),
@@ -89,12 +136,20 @@ pub fn draw_prompt(ctx: &egui::Context, app: &mut App) {
     };
 
     let mut answer = None;
-    egui::Area::new(egui::Id::unique("update_prompt"))
+    egui::Area::new(egui::Id::unique(id))
         .order(egui::Order::Foreground)
         .fixed_pos(screen_rect.left_top())
         .show(ctx, |ui| {
             // Swallows every click around the card: only a button answers.
-            ui.interact(screen_rect, egui::Id::unique("update_prompt_backdrop"), Sense::click());
+            // It covers the title bar, so it takes over moving the window.
+            let drag = ui.interact(
+                screen_rect,
+                egui::Id::unique((id, "backdrop")),
+                Sense::click_and_drag(),
+            );
+            if drag.drag_started() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
             let painter = ui.painter();
             painter.rect_filled(screen_rect, CornerRadius::same(14), backdrop);
             painter.rect(
@@ -115,26 +170,24 @@ pub fn draw_prompt(ctx: &egui::Context, app: &mut App) {
             let width = (CARD_WIDTH - 2.0 * PAD_X - BUTTON_GAP) / 2.0;
             let no = Rect::from_min_size(pos2(x, y), vec2(width, BUTTON_HEIGHT));
             let yes = no.translate(vec2(width + BUTTON_GAP, 0.0));
-            if prompt_button(ui, theme, no, "update_no", &t!("update.prompt_no"), false).clicked() {
+            if prompt_button(ui, theme, no, (id, "no"), &no_label, false).clicked() {
                 answer = Some(false);
             }
-            if prompt_button(ui, theme, yes, "update_yes", &t!("update.prompt_yes"), true)
+            if prompt_button(ui, theme, yes, (id, "yes"), &yes_label, true)
                 .clicked()
             {
                 answer = Some(true);
             }
         });
 
-    if let Some(check) = answer {
-        app.answer_update_prompt(ctx, check);
-    }
+    answer
 }
 
 fn prompt_button(
     ui: &mut egui::Ui,
     theme: Theme,
     rect: Rect,
-    id: &str,
+    id: (&str, &str),
     label: &str,
     primary: bool,
 ) -> egui::Response {

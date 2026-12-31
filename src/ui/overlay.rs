@@ -12,6 +12,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, Galley, Pos2, Rect, Stroke, StrokeKind, Vec2,
     ViewportBuilder, ViewportCommand, ViewportId,
@@ -149,16 +150,24 @@ fn draw_bar(ui: &mut egui::Ui, shared: &Shared) {
             egui::CursorIcon::ResizeNwSe
         }
         (None, Some(Hit::Grip)) => egui::CursorIcon::Grab,
-        (_, Some(Hit::Slot(_))) => egui::CursorIcon::PointingHand,
+        (_, Some(Hit::Slot(_) | Hit::Open | Hit::CloseAll)) => egui::CursorIcon::PointingHand,
         _ => egui::CursorIcon::Default,
     });
 
-    if menu {
-        open_menu(&ctx, &mut st, window, hit, theme, ppp);
+    let items = if std::mem::take(&mut st.ask_close_all) {
+        Some(overlay::confirm_close_all())
+    } else {
+        menu.then(|| overlay::menu(&st, hit))
+    };
+    if let Some(items) = items {
+        open_menu(&ctx, &mut st, window, items, theme, ppp);
     }
-    paint_bar(ui, &st, &g, theme, hovered_slot, hover.is_some() || st.gesture.is_some());
-    let hovered_slot = hovered_slot.filter(|_| st.menu.is_none());
-    update_tip(&ctx, &mut st, hovered_slot, window, &g, theme, ppp);
+    let painter = paint_bar(ui, &st, &g, theme, hovered_slot, hover.is_some() || st.gesture.is_some());
+    // On the bar's own layer: another one could end up under it.
+    paint_open(&painter, &g, theme, hit == Some(Hit::Open));
+    paint_cross(&painter, &g, hit == Some(Hit::CloseAll));
+    let target = overlay::tip_target(&st, hit).filter(|_| st.menu.is_none());
+    update_tip(&ctx, &mut st, target, window, &g, theme, ppp);
 
     if !st.events.is_empty() {
         ctx.request_repaint_of(ViewportId::ROOT);
@@ -172,7 +181,7 @@ fn paint_bar(
     theme: Theme,
     hovered: Option<usize>,
     pointer_on_bar: bool,
-) {
+) -> egui::Painter {
     let painter = unscaled_painter(ui, "overlay_bar", g.size());
     let (fill, border) = overlay::bar_colors(theme);
     let bar = Rect::from_min_size(Pos2::ZERO, g.size());
@@ -186,7 +195,7 @@ fn paint_bar(
 
     let dot = theme::text_tertiary(theme);
     for center in g.grip_dots() {
-        painter.circle_filled(center, 1.4, dot);
+        painter.circle_filled(center, g.dot_radius(), dot);
     }
 
     let active = overlay::active_color(theme);
@@ -237,11 +246,51 @@ fn paint_bar(
         }
     }
 
-    if pointer_on_bar {
-        let stroke = Stroke::new(1.2, dot);
-        for segment in g.resize_marks() {
+    // Always shown, in the accent colour, with a dark edge so it stands out
+    // over the last head.
+    let (marks, width) = g.resize_marks();
+    let color = if pointer_on_bar { theme::text_primary(theme) } else { active };
+    for stroke in [Stroke::new(width + 2.0, fill), Stroke::new(width, color)] {
+        for segment in marks {
             painter.line_segment(segment, stroke);
         }
+    }
+    painter
+}
+
+/// The "open" picture, a box with an arrow leaving it: opens the window.
+fn paint_open(painter: &egui::Painter, g: &Geometry, theme: Theme, hovered: bool) {
+    let button = g.open_button();
+    let color = if hovered {
+        let radius = CornerRadius::same((3.0 * g.icon_scale()).round() as u8);
+        painter.rect_filled(button, radius, theme::hover_bg(theme).gamma_multiply(1.5));
+        theme::text_primary(theme)
+    } else {
+        theme::text_secondary(theme)
+    };
+    paint_picture(painter, "overlay_open", button.shrink((button.width() * 0.05).round()), color);
+}
+
+/// The red button that closes every client.
+fn paint_cross(painter: &egui::Painter, g: &Geometry, hovered: bool) {
+    let square = crate::ui::widgets::paint_close_square(painter, g.close_button(), hovered);
+    paint_picture(painter, "overlay_cross", square, Color32::WHITE);
+}
+
+/// One of the interface's pictures on the bar's layer. It is rendered at the
+/// pixel size it covers there, which the interface scale plays no part in.
+fn paint_picture(painter: &egui::Painter, name: &str, rect: Rect, tint: Color32) {
+    let Some((_, uri, bytes)) = crate::assets::GLYPHS.iter().find(|(n, ..)| *n == name) else {
+        return;
+    };
+    let ctx = painter.ctx();
+    let zoom = ctx.zoom_factor();
+    let rect = rect.round_to_pixels(ctx.pixels_per_point() / zoom);
+    let size = rect.size() / zoom;
+    let image = egui::Image::from_bytes(*uri, *bytes);
+    if let Ok(egui::load::TexturePoll::Ready { texture }) = image.load_for_size(ctx, size) {
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        painter.image(texture.id, rect, uv, tint);
     }
 }
 
@@ -250,7 +299,7 @@ fn paint_bar(
 fn update_tip(
     ctx: &egui::Context,
     st: &mut State,
-    hovered: Option<usize>,
+    hovered: Option<overlay::TipAt>,
     window: platform::OverlayWindow,
     g: &Geometry,
     theme: Theme,
@@ -270,7 +319,7 @@ fn update_tip(
             let bar = native::rect(window);
             let work = native::work_area(window);
             if let (Some(bar), Some(work)) = (bar, work) {
-                let pos = overlay::tip_position(bar, work, g, tip.slot, physical(size, ppp), ppp);
+                let pos = overlay::tip_position(bar, work, g, tip.at, physical(size, ppp), ppp);
                 native::move_to(tip_window, pos);
             }
             let window_size = size / ctx.zoom_factor();
@@ -420,6 +469,10 @@ fn menu_layout(
                     (MENU_ROW, Some(f.layout_no_wrap(label.clone(), theme::overlay_font(12.5), color)))
                 }
                 MenuEntry::Separator => (MENU_SEPARATOR, None),
+                MenuEntry::Question(label) => {
+                    let font = theme::overlay_font(12.5);
+                    (MENU_ROW, Some(f.layout_no_wrap(label.clone(), font, theme::text_primary(theme))))
+                }
             };
             if let Some(g) = &galley {
                 widest = widest.max(g.size().x);
@@ -439,18 +492,16 @@ fn menu_layout(
 }
 
 /// At the cursor, flipped left or up where the screen ends. The menu takes
-/// the focus on its first frame (`draw_menu`). `hit`: where on the bar it
-/// was opened.
+/// the focus on its first frame (`draw_menu`).
 fn open_menu(
     ctx: &egui::Context,
     st: &mut State,
     bar: platform::OverlayWindow,
-    hit: Option<Hit>,
+    items: Vec<(MenuEntry, Option<MenuAction>)>,
     theme: Theme,
     ppp: f32,
 ) {
     let Some(menu_window) = st.menu_window else { return };
-    let items = overlay::menu(st, hit);
     let (size, _) = menu_layout(ctx, &items, theme);
     let (w, h) = physical(size, ppp);
     let (cx, cy) = native::cursor_position();
@@ -547,7 +598,7 @@ fn draw_menu(ui: &mut egui::Ui, shared: &Shared) {
                 let x = row.rect.x_range();
                 painter.hline((x.min + 4.0)..=(x.max - 4.0), mid, Stroke::new(1.0, border));
             }
-            (MenuEntry::Header(_), Some(galley)) => {
+            (MenuEntry::Header(_) | MenuEntry::Question(_), Some(galley)) => {
                 let pos = Pos2::new(row.rect.min.x + 10.0, mid - galley.size().y / 2.0);
                 painter.galley(pos, galley, Color32::PLACEHOLDER);
             }
