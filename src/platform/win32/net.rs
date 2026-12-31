@@ -32,6 +32,16 @@ impl Drop for Handle {
 }
 
 pub fn https_get(host: &str, path: &str, limit: usize) -> Option<Vec<u8>> {
+    https_download(host, path, limit, |_| {})
+}
+
+/// `https_get`, telling `received` how many bytes have arrived so far.
+pub fn https_download(
+    host: &str,
+    path: &str,
+    limit: usize,
+    mut received: impl FnMut(usize),
+) -> Option<Vec<u8>> {
     // SAFETY: every handle comes from WinHTTP and outlives its children
     // (dropped in reverse order); every buffer is sized as declared.
     unsafe {
@@ -104,6 +114,7 @@ pub fn https_get(host: &str, path: &str, limit: usize) -> Option<Vec<u8>> {
             WinHttpReadData(request.0, body[start..].as_mut_ptr().cast(), available, &mut read)
                 .ok()?;
             body.truncate(start + read as usize);
+            received(body.len());
         }
     }
 }

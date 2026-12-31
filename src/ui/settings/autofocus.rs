@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use eframe::egui;
 use rust_i18n::t;
 
-use super::{option_row, option_content, OPTION_MARGIN, step_button};
+use super::{action_row, option_row, option_content, OPTION_MARGIN, step_button};
 use crate::app::App;
 use crate::movemode::{self, Mode};
 use crate::platform;
@@ -146,6 +146,16 @@ pub fn draw(ui: &mut egui::Ui, theme: Theme, app: &mut App) {
             draw_mode_switch(ui, theme, app, Mode::Move);
             ui.add_space(10.0);
             draw_mode_options(ui, theme, app, Mode::Move);
+            // Not an autofocus option: here, where the column has room.
+            if platform::HAS_MAXIMIZE {
+                ui.add_space(TILE_GAP);
+                let mut maximize = app.maximize_retro();
+                let label = t!("autofocus.maximize");
+                let hint = t!("autofocus.maximize_hint");
+                if option_row(ui, theme, "maximize", &mut maximize, &label, &hint) {
+                    app.set_maximize_retro(maximize);
+                }
+            }
         },
         |ui| draw_autofocus(ui, theme, &mut app.borrow_mut()),
     );
@@ -173,14 +183,15 @@ fn draw_autofocus(ui: &mut egui::Ui, theme: Theme, app: &mut App) {
         &t!("autofocus.remove"),
         &t!("autofocus.remove_hint"),
     );
-    if platform::HAS_MAXIMIZE {
-        ui.add_space(TILE_GAP);
-        let mut maximize = app.maximize_retro();
-        let label = t!("autofocus.maximize");
-        if option_row(ui, theme, "maximize", &mut maximize, &label, &t!("autofocus.maximize_hint")) {
-            app.set_maximize_retro(maximize);
+    ui.add_space(TILE_GAP);
+    widgets::pane(ui, theme, TILE, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(tile_text(t!("autofocus.dnd_why"), theme));
+        ui.add_space(5.0);
+        if action_row(ui, theme, &t!("autofocus.dnd_open"), "\u{2699}").clicked() {
+            platform::open_notification_settings();
         }
-    }
+    });
     ui.add_space(TILE_GAP);
     widgets::pane(ui, theme, OPTION_MARGIN, |ui| {
         option_content(

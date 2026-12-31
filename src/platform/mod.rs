@@ -45,7 +45,9 @@
 //!   AcquireResult` (`First(SingleInstanceGuard)` or `SignalledExisting`),
 //!   then `single_instance::spawn_waiter(SingleInstanceGuard, impl Fn() +
 //!   Send + 'static)` calls back each time another launch asks to be shown.
-//! - `detect_system_lang() -> Lang`, `open_folder(&Path)`.
+//!   `single_instance::release()` lets a relaunch take the lock.
+//! - `detect_system_lang() -> Lang`, `open_folder(&Path)`,
+//!   `open_notification_settings()`.
 //! - Network: `https_get(&str, &str, usize) -> Option<Vec<u8>>` fetches
 //!   `https://<host><path>`, blocking, from a worker thread, and returns
 //!   the body of a 200 answer of at most that many bytes. None on any
@@ -53,7 +55,11 @@
 //!   seconds). It writes nothing to disk (no HTTP cache, no cookie) and
 //!   sends nothing identifying: `User-Agent: KrosmOrganizer`, the headers the
 //!   OS stack always adds, no cookie, no credential. Its only caller is
-//!   the opt-in update check (`crate::update`).
+//!   `crate::update`: the check, and the download the user asks for.
+//!   `https_download` is the same, reporting the bytes received.
+//! - Self-update: `sha256(&[u8])`, `replace_exe(&[u8]) -> Option<PathBuf>`
+//!   puts a new exe in place of the running one, `relaunch(&Path)` starts it
+//!   with `UPDATED_ARG`, `remove_old_exe()` deletes the one moved aside.
 //! - Short titles: `HAS_SHORT_TITLES: bool`; `set_short_titles(bool)` takes
 //!   effect at the next scan, `restore_titles(windows)` at once, on exit.
 //! - Clipboard: `HAS_CLIPBOARD: bool`; `set_clipboard(&str) -> bool` writes a

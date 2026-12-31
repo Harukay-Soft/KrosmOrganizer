@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
@@ -21,7 +22,7 @@ use crate::theme::{self, Theme};
 use crate::tray::{self, TrayController, TrayEvent};
 use crate::triggers::{BindingTarget, Modifier, SlotKey, Trigger};
 use crate::ui;
-use crate::update::{self, Version};
+use crate::update::{self, Release};
 
 const TOAST_DURATION: std::time::Duration = std::time::Duration::from_millis(2500);
 
@@ -167,6 +168,19 @@ fn decode_overlay_icon(ctx: &egui::Context, name: &str) -> Option<egui::TextureH
     Some(ctx.load_texture(format!("overlay-class-{name}"), color_image, ui::widgets::SMOOTH))
 }
 
+/// Where the update stands, for its button.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum UpdateStatus {
+    /// No check ran this launch.
+    Unknown,
+    Checking,
+    UpToDate,
+    CheckFailed,
+    Available,
+    Installing,
+    InstallFailed,
+}
+
 pub struct App {
     theme: Theme,
     lang: Lang,
@@ -265,12 +279,20 @@ pub struct App {
     /// Character the last mount toast names.
     mount_name: String,
     /// Answer of the check running in the background.
-    update_rx: Option<Receiver<Option<Version>>>,
+    update_rx: Option<Receiver<Result<Option<Release>, ()>>>,
     /// A check was started this launch: one per launch, whatever the
     /// option does meanwhile.
     update_started: bool,
     /// Newer release the check found, shown while the option is on.
-    update_found: Option<Version>,
+    update_found: Option<Release>,
+    /// The user clicked "check for updates" this launch.
+    update_asked: bool,
+    /// Answer of the last check: None while none has come back.
+    update_failed: Option<bool>,
+    install_rx: Option<Receiver<Option<PathBuf>>>,
+    install_failed: bool,
+    /// Share of the new exe downloaded so far.
+    install_percent: Arc<AtomicU8>,
     /// Banner closed by the user, until the next launch.
     update_dismissed: bool,
     /// Autofocus and auto-accept choices, mirrored into `notify`.
@@ -573,6 +595,11 @@ impl App {
             update_rx: None,
             update_started: false,
             update_found: None,
+            update_asked: false,
+            update_failed: None,
+            install_rx: None,
+            install_failed: false,
+            install_percent: Arc::default(),
             update_dismissed: false,
             autofocus,
             notify,
@@ -855,10 +882,10 @@ impl App {
         ctx.request_repaint();
     }
 
-    /// Newer release to announce: found, option on, banner not closed.
-    pub fn update_available(&self) -> Option<Version> {
+    /// Newer release to announce: found, asked for, banner not closed.
+    pub fn update_available(&self) -> Option<Release> {
         self.update_found
-            .filter(|_| self.update_check && !self.update_dismissed)
+            .filter(|_| (self.update_check || self.update_asked) && !self.update_dismissed)
     }
 
     /// Hides the banner until the next launch.
@@ -866,7 +893,58 @@ impl App {
         self.update_dismissed = true;
     }
 
-    /// Starts the launch's check once allowed, then collects its answer.
+    /// The "check for updates" button.
+    pub fn check_for_update(&mut self, ctx: &egui::Context) {
+        self.update_asked = true;
+        self.update_dismissed = false;
+        self.update_started = true;
+        self.update_failed = None;
+        self.update_rx = Some(update::spawn_check(ctx.clone()));
+    }
+
+    pub fn update_status(&self) -> UpdateStatus {
+        if self.install_rx.is_some() {
+            UpdateStatus::Installing
+        } else if self.install_failed {
+            UpdateStatus::InstallFailed
+        } else if self.update_rx.is_some() {
+            UpdateStatus::Checking
+        } else if self.update_found.is_some() {
+            UpdateStatus::Available
+        } else {
+            match self.update_failed {
+                None => UpdateStatus::Unknown,
+                Some(true) => UpdateStatus::CheckFailed,
+                Some(false) => UpdateStatus::UpToDate,
+            }
+        }
+    }
+
+    /// The release found, whether or not its banner was closed.
+    pub fn update_found(&self) -> Option<Release> {
+        self.update_found
+    }
+
+    /// 0 to 100 while installing.
+    pub fn install_percent(&self) -> u8 {
+        self.install_percent.load(Ordering::Relaxed)
+    }
+
+    /// The "update" button. A release with no checksum can't be verified:
+    /// its page opens instead.
+    pub fn install_update(&mut self, ctx: &egui::Context) {
+        let Some(release) = self.update_found else { return };
+        if release.sha256.is_none() {
+            let _ = webbrowser::open(&release.version.release_page());
+        } else if self.install_rx.is_none() {
+            self.install_failed = false;
+            self.install_percent.store(0, Ordering::Relaxed);
+            let percent = self.install_percent.clone();
+            self.install_rx = Some(update::spawn_install(ctx.clone(), release, percent));
+        }
+    }
+
+    /// Starts the launch's check once allowed, then collects the answers.
     /// From `logic`: the worker's repaint wakes it even while the window is
     /// hidden.
     fn poll_update_check(&mut self, ctx: &egui::Context) {
@@ -874,14 +952,35 @@ impl App {
             self.update_started = true;
             self.update_rx = Some(update::spawn_check(ctx.clone()));
         }
-        let Some(rx) = &self.update_rx else { return };
-        match rx.try_recv() {
-            Ok(found) => {
-                self.update_found = found;
-                self.update_rx = None;
+        if let Some(rx) = &self.update_rx {
+            match rx.try_recv() {
+                Ok(answer) => {
+                    self.update_failed = Some(answer.is_err());
+                    if let Ok(found) = answer {
+                        self.update_found = found;
+                    }
+                    self.update_rx = None;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.update_failed = Some(true);
+                    self.update_rx = None;
+                }
+                Err(TryRecvError::Empty) => {}
             }
-            Err(TryRecvError::Disconnected) => self.update_rx = None,
-            Err(TryRecvError::Empty) => {}
+        }
+        if let Some(rx) = &self.install_rx {
+            match rx.try_recv() {
+                Ok(Some(exe)) => {
+                    self.install_rx = None;
+                    let _ = crate::RELAUNCH.set(exe);
+                    self.request_close(ctx);
+                }
+                Ok(None) | Err(TryRecvError::Disconnected) => {
+                    self.install_rx = None;
+                    self.install_failed = true;
+                }
+                Err(TryRecvError::Empty) => {}
+            }
         }
     }
 

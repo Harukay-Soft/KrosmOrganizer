@@ -47,7 +47,7 @@ L'autofocus réagit au combat, au message privé, au groupe, à l'échange, au c
 Pour l'autofocus sur Dofus Rétro :
 
 - Dans le jeu : Options → Général → « Notifications en arrière-plan »
-- Windows : Paramètres → Système → Notifications activées (Dofus compris), « Ne pas déranger » désactivé
+- Windows : Paramètres → Système → Notifications activées (Dofus compris)
 - Windows : Paramètres → Confidentialité et sécurité → Notifications, accès autorisé
 
 ## Crédits et licence

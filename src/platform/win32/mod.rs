@@ -5,6 +5,7 @@ mod dialog;
 mod enumerate;
 mod focus;
 mod icon;
+mod install;
 mod hooks;
 mod keyboard_layout;
 mod keys;
@@ -41,11 +42,12 @@ pub use locale::detect_system_lang;
 pub use main_window::{
     close_main_window, main_window_is_away, minimize_main_window, register_main_window, show_main_window,
 };
-pub use net::https_get;
+pub use net::{https_download, https_get};
+pub use install::{UPDATED_ARG, relaunch, remove_old_exe, replace_exe, sha256};
 pub use mount::send_mount_key;
 pub use movemode::{move_indicator, refresh_indicator, spawn_move_mode};
 pub use notifications::{restore_foreground_lock, spawn_notifications, unlock_foreground};
-pub use shell::open_folder;
+pub use shell::{open_folder, open_notification_settings};
 pub use titles::{restore_titles, set_short_titles};
 pub use watcher::{is_dofus_window, spawn_watcher};
 

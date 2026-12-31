@@ -12,7 +12,7 @@ use eframe::egui;
 use egui::{Color32, CornerRadius, Frame, Margin, Sense, Stroke, StrokeKind, Vec2};
 use rust_i18n::t;
 
-use crate::app::App;
+use crate::app::{App, UpdateStatus};
 use crate::movemode::Mode;
 use crate::config;
 use crate::dofus::Game;
@@ -93,6 +93,8 @@ struct Clicks {
     link: Option<&'static str>,
     /// The update check's box was ticked or unticked.
     update_check: Option<bool>,
+    /// The update button under it was clicked.
+    update_action: bool,
 }
 
 pub fn draw(ctx: &egui::Context, app: &mut App) {
@@ -208,6 +210,17 @@ pub fn draw(ctx: &egui::Context, app: &mut App) {
     }
     if let Some(on) = clicks.update_check {
         app.set_update_check(ctx, on);
+    }
+    if clicks.update_action {
+        match app.update_status() {
+            UpdateStatus::Available => app.install_update(ctx),
+            UpdateStatus::InstallFailed => {
+                if let Some(release) = app.update_found() {
+                    let _ = webbrowser::open(&release.version.release_page());
+                }
+            }
+            _ => app.check_for_update(ctx),
+        }
     }
     if clicks.close {
         app.close_settings();
@@ -746,18 +759,6 @@ fn draw_about(ui: &mut egui::Ui, theme: Theme, app: &App, clicks: &mut Clicks) {
             ui.add_space(8.0);
             clicks.config_dir =
                 action_row(ui, theme, &t!("about.open_config_dir"), FOLDER_GLYPH).clicked();
-            ui.add_space(12.0);
-            let mut update_check = app.update_check();
-            if option_row(
-                ui,
-                theme,
-                "about",
-                &mut update_check,
-                &t!("settings.update_check"),
-                &t!("settings.update_check_hint"),
-            ) {
-                clicks.update_check = Some(update_check);
-            }
         },
         |ui| {
             let clicks = &mut **clicks.borrow_mut();
@@ -792,6 +793,20 @@ fn draw_about(ui: &mut egui::Ui, theme: Theme, app: &App, clicks: &mut Clicks) {
                     }
                 }
             });
+            ui.add_space(12.0);
+            let mut update_check = app.update_check();
+            if option_row(
+                ui,
+                theme,
+                "about",
+                &mut update_check,
+                &t!("settings.update_check"),
+                &t!("settings.update_check_hint"),
+            ) {
+                clicks.update_check = Some(update_check);
+            }
+            ui.add_space(8.0);
+            clicks.update_action = update_button(ui, theme, app);
         },
     );
 }
@@ -840,6 +855,44 @@ fn github_link(ui: &mut egui::Ui, theme: Theme) -> egui::Response {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     response
+}
+
+/// Check for updates, then install the one found. True when clicked while
+/// there is something to do.
+fn update_button(ui: &mut egui::Ui, theme: Theme, app: &App) -> bool {
+    let status = app.update_status();
+    let version = app
+        .update_found()
+        .map(|r| r.version.to_string())
+        .unwrap_or_default();
+    let (label, note) = match status {
+        UpdateStatus::Unknown => (t!("update.check_now"), None),
+        UpdateStatus::Checking => (t!("update.checking"), None),
+        UpdateStatus::UpToDate => (t!("update.check_now"), Some(t!("update.up_to_date"))),
+        UpdateStatus::CheckFailed => (t!("update.check_now"), Some(t!("update.check_failed"))),
+        UpdateStatus::Available => (t!("update.install_version", version = version), None),
+        UpdateStatus::Installing => (
+            t!("update.installing", percent = app.install_percent()),
+            None,
+        ),
+        UpdateStatus::InstallFailed => (t!("update.open_page"), Some(t!("update.failed"))),
+    };
+    let clicked = action_row(ui, theme, &label, "\u{27F3}").clicked();
+    if status == UpdateStatus::Installing {
+        ui.add_space(6.0);
+        widgets::progress_bar(ui, theme, app.install_percent());
+    }
+    if let Some(note) = note {
+        ui.add_space(4.0);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                egui::RichText::new(note)
+                    .size(12.5)
+                    .color(theme::text_secondary(theme)),
+            );
+        });
+    }
+    clicked && !matches!(status, UpdateStatus::Checking | UpdateStatus::Installing)
 }
 
 /// Generic "icon + label, full width, click anywhere" row used for the

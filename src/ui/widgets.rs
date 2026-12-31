@@ -682,6 +682,47 @@ pub fn glyph(ui: &mut egui::Ui, name: &'static str, side: f32) {
     paint_glyph(ui, name, rect, 1.0);
 }
 
+const PROGRESS_HEIGHT: f32 = 10.0;
+
+/// A download's bar, as wide as what is left: a groove rimmed like the
+/// keys, filled from cyan to magenta like the rims.
+pub fn progress_bar(ui: &mut egui::Ui, theme: Theme, percent: u8) {
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), PROGRESS_HEIGHT),
+        Sense::hover(),
+    );
+    let painter = ui.painter();
+    let radius = PROGRESS_HEIGHT / 2.0;
+    painter.rect(
+        rect,
+        radius,
+        crate::theme::hover_bg(theme),
+        Stroke::new(1.0, accent(theme).gamma_multiply(0.6)),
+        StrokeKind::Inside,
+    );
+    if percent == 0 {
+        return;
+    }
+    let inner = rect.shrink(2.0);
+    let round = inner.height() / 2.0;
+    let width = (inner.width() * f32::from(percent.min(100)) / 100.0).max(inner.height());
+    let (cyan, magenta) = rim_ends(theme);
+    // The colour of a place in the groove: the fill uncovers it.
+    let at = |x: f32| mix(cyan, magenta, ((x - inner.left()) / inner.width()).clamp(0.0, 1.0));
+    let (left, right) = (inner.left() + round, inner.left() + width - round);
+    let y = inner.center().y;
+    painter.circle_filled(egui::pos2(left, y), round, at(left));
+    painter.circle_filled(egui::pos2(right, y), round, at(right));
+    let mut mesh = egui::Mesh::default();
+    for x in [left, right] {
+        mesh.colored_vertex(egui::pos2(x, inner.top()), at(x));
+        mesh.colored_vertex(egui::pos2(x, inner.bottom()), at(x));
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 2, 3);
+    painter.add(mesh);
+}
+
 pub const SWITCH: Vec2 = Vec2::new(36.0, 20.0);
 
 /// An on/off switch, green or red. Returns true when clicked.

@@ -66,6 +66,17 @@ fn store_guard(g: SingleInstanceGuard) {
     let _ = GUARD.set(g);
 }
 
+/// Gives up the lock while this process is still closing, so that the one it
+/// starts is the first. Needed after an update: the new exe may be a version
+/// that does not wait. The static guard is never dropped, so the handle is
+/// closed once.
+pub fn release() {
+    if let Some(guard) = GUARD.get() {
+        // SAFETY: the mutex handle this process opened.
+        let _ = unsafe { CloseHandle(guard.mutex) };
+    }
+}
+
 /// Tries to acquire the single-instance lock. On `CreateMutexW` failure
 /// (kernel out of resources), this prints an error and exits(1) — we do
 /// NOT want to silently boot a 2nd instance bypassing the protection.

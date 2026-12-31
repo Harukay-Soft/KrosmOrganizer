@@ -10,8 +10,9 @@ use egui::{
 };
 use rust_i18n::t;
 
-use crate::app::App;
+use crate::app::{App, UpdateStatus};
 use crate::theme::{self, Theme};
+use crate::ui::widgets;
 
 const CARD_WIDTH: f32 = 300.0;
 const PAD_X: f32 = 18.0;
@@ -246,11 +247,24 @@ fn refusal_palette(theme: Theme, hovered: bool) -> (Color32, Color32, Color32) {
     }
 }
 
-/// One row while a newer release is known: its version, a button opening
-/// its page in the browser, and a cross hiding the row until next launch.
+/// One row while a newer release is known: its version, a button installing
+/// it, and a cross hiding the row until next launch.
 pub fn draw_banner(ui: &mut egui::Ui, app: &mut App) {
-    let Some(version) = app.update_available() else {
+    let Some(release) = app.update_available() else {
         return;
+    };
+    let status = app.update_status();
+    let version = release.version.to_string();
+    let (text, button) = match status {
+        UpdateStatus::Installing => (
+            t!("update.installing", percent = app.install_percent()),
+            None,
+        ),
+        UpdateStatus::InstallFailed => (t!("update.failed"), Some(t!("update.download"))),
+        _ => (
+            t!("update.available", version = version),
+            Some(t!("update.install")),
+        ),
     };
     let theme = app.theme();
     let accent = match theme {
@@ -261,7 +275,7 @@ pub fn draw_banner(ui: &mut egui::Ui, app: &mut App) {
         Theme::Dark | Theme::Black => theme::BG_ROW_DARK,
         Theme::Light => theme::BG_ROW_LIGHT,
     };
-    let mut open = false;
+    let mut act = false;
     let mut dismiss = false;
     Frame::new()
         .fill(bg)
@@ -274,31 +288,49 @@ pub fn draw_banner(ui: &mut egui::Ui, app: &mut App) {
             let row = vec2(ui.available_width(), BANNER_BUTTON_HEIGHT);
             ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.label(
-                    RichText::new(t!("update.available", version = version.to_string()))
+                    RichText::new(text)
                         .size(13.5)
                         .color(theme::text_primary(theme)),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    dismiss = dismiss_button(ui, theme)
-                        .on_hover_text(t!("update.dismiss"))
-                        .clicked();
-                    open = download_button(ui, theme).clicked();
+                    // A download under way can't be hidden: it ends in a restart.
+                    if status != UpdateStatus::Installing {
+                        dismiss = dismiss_button(ui, theme)
+                            .on_hover_text(t!("update.dismiss"))
+                            .clicked();
+                    }
+                    if let Some(label) = &button {
+                        let mut response = banner_button(ui, theme, label);
+                        if status != UpdateStatus::InstallFailed {
+                            response = response.on_hover_text(t!("update.install_hint"));
+                        }
+                        act = response.clicked();
+                    }
                 });
             });
+            if status == UpdateStatus::Installing {
+                ui.add_space(6.0);
+                widgets::progress_bar(ui, theme, app.install_percent());
+            }
         });
     ui.add_space(BANNER_GAP_BELOW);
-    if open {
-        let _ = webbrowser::open(&version.release_page());
+    if act {
+        if status == UpdateStatus::InstallFailed {
+            let _ = webbrowser::open(&release.version.release_page());
+        } else {
+            let ctx = ui.ctx().clone();
+            app.install_update(&ctx);
+        }
     }
     if dismiss {
         app.dismiss_update();
     }
 }
 
-fn download_button(ui: &mut egui::Ui, theme: Theme) -> egui::Response {
+fn banner_button(ui: &mut egui::Ui, theme: Theme, label: &str) -> egui::Response {
     let (bg, txt) = theme::button_primary(theme);
     let label = ui.painter().layout_no_wrap(
-        t!("update.download").to_string(),
+        label.to_string(),
         egui::FontId::proportional(13.5),
         txt,
     );

@@ -20,7 +20,9 @@ mod triggers;
 mod ui;
 mod update;
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use eframe::egui;
 
@@ -29,13 +31,23 @@ use platform::single_instance::{self, AcquireResult};
 /// Given by the "start with Windows" entry: go straight to the background.
 const BACKGROUND_ARG: &str = "--background";
 
+/// The exe an update just put in place, started once this one is closing.
+static RELAUNCH: OnceLock<PathBuf> = OnceLock::new();
+
 fn main() -> eframe::Result<()> {
-    let instance = match single_instance::acquire_or_signal_existing() {
-        AcquireResult::SignalledExisting => {
-            std::process::exit(0);
+    // After an update, the previous instance needs a moment to leave.
+    let mut tries = if std::env::args().any(|a| a == platform::UPDATED_ARG) { 100 } else { 0 };
+    let instance = loop {
+        match single_instance::acquire_or_signal_existing() {
+            AcquireResult::First(guard) => break guard,
+            AcquireResult::SignalledExisting if tries == 0 => std::process::exit(0),
+            AcquireResult::SignalledExisting => {
+                tries -= 1;
+                std::thread::sleep(Duration::from_millis(100));
+            }
         }
-        AcquireResult::First(guard) => guard,
     };
+    platform::remove_old_exe();
 
     let icon_data = decode_window_icon();
 
@@ -53,11 +65,16 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let result = eframe::run_native(
         "KrosmOrganizer",
         options,
         Box::new(move |cc| Ok(Box::new(app::App::new(cc, instance)))),
-    )
+    );
+    if let Some(exe) = RELAUNCH.get() {
+        single_instance::release();
+        platform::relaunch(exe);
+    }
+    result
 }
 
 fn decode_window_icon() -> egui::IconData {
