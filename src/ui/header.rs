@@ -9,10 +9,6 @@ use crate::theme::{self, Theme};
 use crate::ui::widgets;
 
 pub const HEIGHT: f32 = 42.0;
-/// The content is centred between the window's rim above and the line that
-/// closes the header below.
-const ABOVE: f32 = 5.0;
-const BELOW: f32 = 1.0;
 
 pub fn draw(ui: &mut egui::Ui, app: &mut App) {
     let theme = app.theme();
@@ -37,16 +33,20 @@ pub fn draw(ui: &mut egui::Ui, app: &mut App) {
             }
 
             widgets::separator(ui.painter(), theme, rect.x_range(), rect.bottom() - 1.0);
-            let content = rect
-                .with_min_y(rect.top() + ABOVE)
-                .with_max_y(rect.bottom() - BELOW);
+            // Above the line that closes the header.
+            let content = rect.with_max_y(rect.bottom() - 1.0);
             ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.add_space(8.0);
+                    // In line with the content below.
+                    ui.add_space(12.0);
                     let settings_resp = settings_button(ui, theme)
                         .on_hover_text(t!("header.tooltip_settings").to_string());
                     if settings_resp.clicked() {
-                        app.open_settings();
+                        if app.is_settings_open() {
+                            app.close_settings();
+                        } else {
+                            app.open_settings();
+                        }
                     }
                     ui.add_space(6.0);
                     title(ui, app, theme);
@@ -54,8 +54,8 @@ pub fn draw(ui: &mut egui::Ui, app: &mut App) {
                     ui.with_layout(
                         egui::Layout::right_to_left(egui::Align::Center),
                         |ui| {
-                            ui.add_space(6.0);
-                            let close = titlebar_button(ui, "\u{00D7}", theme).on_hover_text(
+                            ui.add_space(2.0);
+                            let close = titlebar_button(ui, true, theme).on_hover_text(
                                 if app.minimize_to_taskbar() {
                                     t!("header.tooltip_close")
                                 } else {
@@ -66,7 +66,7 @@ pub fn draw(ui: &mut egui::Ui, app: &mut App) {
                             if close.clicked() {
                                 app.close_button(ctx);
                             }
-                            let mini = titlebar_button(ui, "\u{2013}", theme).on_hover_text(
+                            let mini = titlebar_button(ui, false, theme).on_hover_text(
                                 if app.minimize_to_taskbar() {
                                     t!("header.tooltip_minimize_taskbar")
                                 } else {
@@ -136,60 +136,40 @@ fn draw_pin(ui: &mut egui::Ui, app: &mut App, theme: Theme) {
     }
 }
 
-fn titlebar_button(ui: &mut egui::Ui, glyph: &str, theme: Theme) -> egui::Response {
-    let size = egui::vec2(28.0, 24.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+/// A cross, or a bar to minimize.
+fn titlebar_button(ui: &mut egui::Ui, cross: bool, theme: Theme) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(32.0, 28.0), Sense::click());
     if response.hovered() {
-        ui.painter().rect_filled(rect, 4.0, theme::hover_bg(theme));
+        ui.painter().rect_filled(rect, 6.0, theme::hover_bg(theme));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        glyph,
-        egui::FontId::proportional(15.0),
-        theme::text_primary(theme),
-    );
+    const WIDTH: f32 = 2.4;
+    let ink = theme::text_primary(theme);
+    let arms: &[egui::Vec2] = if cross {
+        &[egui::vec2(4.2, 4.2), egui::vec2(4.2, -4.2)]
+    } else {
+        &[egui::vec2(5.0, 0.0)]
+    };
+    for &arm in arms {
+        let ends = [rect.center() - arm, rect.center() + arm];
+        ui.painter().line_segment(ends, Stroke::new(WIDTH, ink));
+        for end in ends {
+            ui.painter().circle_filled(end, WIDTH / 2.0, ink);
+        }
+    }
     response
 }
 
-/// Procedurally drawn gear (settings icon). Drawn rather than embedded
-/// as SVG so the look stays consistent with the sun/moon theme button
-/// and we don't ship an extra asset.
+/// The way to the settings: a gear on a tile of the panes' own glass and rim.
 fn settings_button(ui: &mut egui::Ui, theme: Theme) -> egui::Response {
-    let size = egui::vec2(36.0, 32.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let accent = widgets::accent(theme);
-    // A filled, rimmed key, so that the way to the settings stands out.
-    let fill = if response.hovered() { 0.42 } else { 0.22 };
-    ui.painter().rect(
-        rect,
-        9.0,
-        accent.gamma_multiply(fill),
-        Stroke::new(2.0, accent),
-        egui::StrokeKind::Inside,
-    );
-    if response.hovered() {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(36.0, 32.0), Sense::click());
+    let hovered = response.hovered();
+    ui.painter().extend(widgets::glass(theme, rect, 9.0, None, hovered));
+    if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let center = rect.center();
-    let tint = theme::text_primary(theme);
-    let stroke = Stroke::new(2.0, tint);
-
-    // 8 short teeth radiating from a ring. Offset by half a step so the
-    // teeth sit in between the cardinal axes — visually closer to a real
-    // gear than aligned spokes.
-    let teeth_stroke = Stroke::new(3.2, tint);
-    for i in 0..8 {
-        let a = i as f32 * std::f32::consts::TAU / 8.0 + std::f32::consts::FRAC_PI_8;
-        let dir = egui::vec2(a.cos(), a.sin());
-        let p1 = center + dir * 7.0;
-        let p2 = center + dir * 10.5;
-        ui.painter().line_segment([p1, p2], teeth_stroke);
-    }
-    // Outer ring + inner hole — gives the gear its hollow centre.
-    ui.painter().circle_stroke(center, 7.0, stroke);
-    ui.painter().circle_stroke(center, 2.8, stroke);
-
+    let picture = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(23.0));
+    widgets::paint_glyph(ui, "options", picture, 1.0);
     response
 }
 
@@ -209,7 +189,8 @@ fn title(ui: &mut egui::Ui, app: &App, theme: Theme) {
     };
     egui::Image::from_bytes("bytes://wordmark.svg", crate::assets::WORDMARK_SVG)
         .tint(tint)
-        .paint_at(ui, rect);
+        // Its box also holds the tail of the "g": the capitals go in the middle.
+        .paint_at(ui, rect.translate(egui::vec2(0.0, 2.0)));
     ui.add_space(8.0);
     let ink = theme::text_secondary(theme);
     let galley = ui.painter().layout_no_wrap(
@@ -218,8 +199,8 @@ fn title(ui: &mut egui::Ui, app: &App, theme: Theme) {
         ink,
     );
     let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
-    // A touch low: it lines up with the name's letters, not with their box.
-    ui.painter().galley(rect.min + egui::vec2(0.0, 1.5), galley, ink);
+    // Its capitals in the middle too.
+    ui.painter().galley(rect.min - egui::vec2(0.0, 0.5), galley, ink);
 }
 
 fn theme_name(theme: Theme) -> std::borrow::Cow<'static, str> {
@@ -297,10 +278,7 @@ fn draw_theme_menu(ui: &mut egui::Ui, app: &mut App, current: Theme) {
                     ));
                 });
                 let id = ui.make_persistent_id(("theme_row", theme_name(theme)));
-                let click = ui.interact(row.response.rect, id, Sense::click());
-                if click.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
+                let click = widgets::menu_row(ui, current, row.response.rect, id);
                 if click.clicked() {
                     app.set_theme(theme);
                 }
@@ -340,10 +318,7 @@ fn draw_lang_dropdown(ui: &mut egui::Ui, app: &mut App, theme: Theme) {
                     );
                 });
                 let row_id = ui.make_persistent_id(("lang_row", lang.code()));
-                let click = ui.interact(row.response.rect, row_id, Sense::click());
-                if click.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
+                let click = widgets::menu_row(ui, theme, row.response.rect, row_id);
                 if click.clicked() {
                     app.set_lang(lang);
                 }

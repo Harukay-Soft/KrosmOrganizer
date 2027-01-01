@@ -6,15 +6,16 @@
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::Mutex;
+use std::time::Instant;
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
-    GetMonitorInfoW, InvalidateRect, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONULL,
-    ScreenToClient, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DT_CENTER, DT_SINGLELINE, DT_VCENTER, FW_BOLD, HGDIOBJ,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
+    AddFontMemResourceEx, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject,
+    GdiFlush, GetMonitorInfoW, GetTextExtentPoint32W, MonitorFromRect, ScreenToClient, SelectObject,
+    SetBkMode, SetTextColor, TextOutW, ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DIB_RGB_COLORS, FW_NORMAL, HGDIOBJ, MONITORINFO,
+    MONITOR_DEFAULTTONULL, OUT_DEFAULT_PRECIS, TRANSPARENT,
 };
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
@@ -22,13 +23,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetWindowRect, LoadCursorW, SetCursor, IDC_SIZEALL, IDC_SIZENWSE, MA_NOACTIVATE,
     WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_SETCURSOR,
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetAncestor, GetClientRect, GetMessageW,
-    KillTimer, PostMessageW, RegisterClassW, SetLayeredWindowAttributes, SetTimer, SetWindowPos,
-    ShowWindow, SystemParametersInfoW, WindowFromPoint, GA_ROOT, HWND_TOPMOST, LWA_ALPHA, MSG,
-    SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    WM_APP, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    KillTimer, PostMessageW, RegisterClassW, SetTimer, SetWindowPos,
+    ShowWindow, SystemParametersInfoW, WindowFromPoint, GA_ROOT, HWND_TOPMOST, MSG,
+    SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE, SW_HIDE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    WM_APP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP,
 };
 
+use super::turn::Surface;
+use crate::banner::{Mask, LINE_HEIGHT, WIDTH};
 use crate::movemode::{Line, Mode, Placement};
 use crate::platform::WindowId;
 
@@ -37,6 +40,7 @@ const WM_INDICATOR: u32 = WM_APP + 2;
 const WM_REPLACE: u32 = WM_APP + 3;
 const SWITCH_TIMER: usize = 1;
 const HIDE_TIMER: usize = 2;
+const FADE_TIMER: usize = 3;
 /// How long a red "off" line stays.
 const OFF_MS: u32 = 3000;
 
@@ -51,6 +55,11 @@ thread_local! {
     /// The lines on screen.
     static SHOWN: RefCell<Vec<Line>> = const { RefCell::new(Vec::new()) };
     static DRAG: Cell<Option<Drag>> = const { Cell::new(None) };
+    /// What the window shows, kept for its fades.
+    static SURFACE: RefCell<Option<Surface>> = const { RefCell::new(None) };
+    static OPACITY: Cell<f32> = const { Cell::new(0.0) };
+    /// When the fade under way began, and from and to which opacity.
+    static FADE: Cell<Option<(Instant, f32, f32)>> = const { Cell::new(None) };
 }
 
 /// The user's hold on the indicator: where the pointer and the window were
@@ -119,7 +128,11 @@ fn run() {
         )
     };
     let Ok(hwnd) = created else { return };
-    let _ = unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 240, LWA_ALPHA) };
+    // The interface's own lettering, for this process only. Without it, GDI
+    // falls back on a font of the system.
+    let (font, mut count) = (crate::assets::UI_FONT_TTF, 0u32);
+    // SAFETY: a whole font in static memory, and a count to write to.
+    unsafe { AddFontMemResourceEx(font.as_ptr().cast(), font.len() as u32, None, &raw mut count) };
     WINDOW.store(hwnd.0 as isize, Ordering::Release);
     let mut msg = MSG::default();
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
@@ -193,12 +206,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
                 super::focus_window(next);
             }
         }
+        WM_TIMER if wparam.0 == FADE_TIMER => step_fade(hwnd),
         WM_TIMER if wparam.0 == HIDE_TIMER => {
             let _ = unsafe { KillTimer(Some(hwnd), HIDE_TIMER) };
             SHOWN.with_borrow_mut(|lines| lines.retain(|line| line.on));
             place(hwnd);
         }
-        WM_PAINT => paint(hwnd),
         _ => return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }
     LRESULT(0)
@@ -250,7 +263,8 @@ fn cursor() -> POINT {
 /// Whether `at` is on the corner that resizes.
 fn on_corner(hwnd: HWND, at: POINT) -> bool {
     let mut window = RECT::default();
-    let grip = scaled(18);
+    // Wide enough for the rounded corner, and for a small banner.
+    let grip = sized(30).max(scaled(18));
     unsafe { GetWindowRect(hwnd, &mut window) }.is_ok()
         && at.x >= window.right - grip
         && at.y >= window.bottom - grip
@@ -270,22 +284,23 @@ fn follow(hwnd: HWND, drag: Drag) {
         );
         let count = SHOWN.with_borrow(Vec::len) as i32;
         let new_width = scaled(WIDTH) * scale as i32 / 100;
-        let new_height = count * (scaled(LINE_HEIGHT) * scale as i32 / 100);
+        let line_height = scaled(LINE_HEIGHT) * scale as i32 / 100;
         crate::movemode::moved(Placement {
-            corner: Some((left + new_width, top + new_height)),
+            corner: Some((left + new_width, top + count * line_height)),
             scale,
         });
-        move_window(hwnd, left, top, new_width, new_height);
+        if new_width != width || count * line_height != height {
+            draw(hwnd, POINT { x: left, y: top }, new_width, line_height);
+        }
     } else {
-        move_window(hwnd, left + dx, top + dy, width, height);
+        move_window(hwnd, left + dx, top + dy);
     }
 }
 
-fn move_window(hwnd: HWND, x: i32, y: i32, width: i32, height: i32) {
-    let _ = unsafe {
-        SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW)
-    };
-    let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
+/// Above everything else, without drawing it again.
+fn move_window(hwnd: HWND, x: i32, y: i32) {
+    let flags = SWP_NOACTIVATE | SWP_NOSIZE;
+    let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, 0, 0, flags) };
 }
 
 /// The work area of the screen showing `rect`, if any does.
@@ -295,11 +310,6 @@ fn work_area_of(rect: &RECT) -> Option<RECT> {
     (!monitor.is_invalid() && unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool())
         .then_some(info.rcWork)
 }
-
-/// Width of the indicator at its normal size.
-const WIDTH: i32 = 460;
-/// Height of one line, its frame included.
-const LINE_HEIGHT: i32 = 64;
 
 fn show(hwnd: HWND) {
     let lines = std::mem::take(&mut *NEXT.lock().unwrap_or_else(|e| e.into_inner()));
@@ -315,15 +325,16 @@ fn show(hwnd: HWND) {
 /// or above the taskbar, or hides it.
 fn place(hwnd: HWND) {
     let count = SHOWN.with_borrow(Vec::len) as i32;
+    fade(hwnd, if count == 0 { 0.0 } else { 1.0 });
     if count == 0 {
-        let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
         return;
     }
     // A change under way places the window itself.
     if DRAG.get().is_some() {
         return;
     }
-    let (width, height) = (sized(WIDTH), count * sized(LINE_HEIGHT));
+    let (width, line_height) = (sized(WIDTH), sized(LINE_HEIGHT));
+    let height = count * line_height;
     // Where it was left, whole on that screen; a screen that has gone
     // sends it back to the default spot.
     let saved = crate::movemode::placement().corner.and_then(|(right, bottom)| {
@@ -346,73 +357,118 @@ fn place(hwnd: HWND) {
         let margin = scaled(20);
         (work.right - width - margin, work.bottom - height - margin)
     });
-    move_window(hwnd, x, y, width, height);
+    draw(hwnd, POINT { x, y }, width, line_height);
+    move_window(hwnd, x, y);
 }
 
-/// `0xRRGGBB` as GDI wants it.
-const fn rgb(color: u32) -> COLORREF {
-    COLORREF(((color & 0xFF) << 16) | (color & 0xFF00) | (color >> 16))
+/// The banner of one mode as it shows on screen, for the settings.
+pub fn mode_banner(line: &crate::movemode::Line, width: u32, height: u32) -> Option<crate::turn::Picture> {
+    crate::banner::picture(std::slice::from_ref(line), width, height, false, words)
 }
 
-fn paint(hwnd: HWND) {
-    let mut ps = PAINTSTRUCT::default();
-    let dc = unsafe { BeginPaint(hwnd, &mut ps) };
-    let mut client = RECT::default();
-    let _ = unsafe { GetClientRect(hwnd, &mut client) };
-    let border = sized(3).max(2);
+/// Draws the lines again, where the window is to be.
+fn draw(hwnd: HWND, at: POINT, width: i32, line_height: i32) {
+    let picture = SHOWN.with_borrow(|lines| {
+        crate::banner::picture(lines, width.max(1) as u32, line_height.max(1) as u32, true, words)
+    });
+    if let Some(surface) = picture.as_ref().and_then(Surface::new) {
+        surface.blend(hwnd, at, OPACITY.get());
+        SURFACE.set(Some(surface));
+    }
+}
+
+/// Starts bringing the banner into view (1), or out of it (0).
+fn fade(hwnd: HWND, to: f32) {
+    let under_way = FADE.get().map_or(OPACITY.get(), |(.., to)| to);
+    if under_way != to {
+        FADE.set(Some((Instant::now(), OPACITY.get(), to)));
+        unsafe { SetTimer(Some(hwnd), FADE_TIMER, 10, None) };
+        step_fade(hwnd);
+    }
+}
+
+fn step_fade(hwnd: HWND) {
+    let Some((since, from, to)) = FADE.get() else { return };
+    let time = crate::ui::motion::fade_time().as_secs_f32();
+    let part = if time > 0.0 { (since.elapsed().as_secs_f32() / time).min(1.0) } else { 1.0 };
+    OPACITY.set(from + (to - from) * part);
+    let mut window = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut window) }.is_ok() {
+        let at = POINT { x: window.left, y: window.top };
+        SURFACE.with_borrow(|surface| {
+            if let Some(surface) = surface {
+                surface.blend(hwnd, at, OPACITY.get());
+            }
+        });
+    }
+    if part >= 1.0 {
+        FADE.set(None);
+        let _ = unsafe { KillTimer(Some(hwnd), FADE_TIMER) };
+        if to == 0.0 {
+            let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+            SURFACE.set(None);
+        }
+    }
+}
+
+/// A text in the interface's lettering, as opacities.
+pub(super) fn words(text: &str, size: i32) -> Option<Mask> {
+    let wide: Vec<u16> = text.encode_utf16().collect();
     unsafe {
+        let dc = CreateCompatibleDC(None);
         let font = CreateFontW(
-            -sized(20),
+            -size,
             0,
             0,
             0,
-            FW_BOLD.0 as i32,
+            FW_NORMAL.0 as i32,
             0,
             0,
             0,
             DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS,
             CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY,
+            ANTIALIASED_QUALITY,
             0,
-            w!("Segoe UI"),
+            w!("Lilita One"),
         );
-        let previous = SelectObject(dc, HGDIOBJ(font.0));
-        SetBkMode(dc, TRANSPARENT);
-        SHOWN.with_borrow(|lines| {
-            for (index, line) in (0..).zip(lines) {
-                let (background, accent) =
-                    if line.on { (0x0D2918, 0x3DDC74) } else { (0x2D0F0F, 0xFF5A52) };
-                let top = client.top + index * sized(LINE_HEIGHT);
-                let rect = RECT { top, bottom: top + sized(LINE_HEIGHT), ..client };
-                let mut inner = RECT {
-                    left: rect.left + border,
-                    top: rect.top + border,
-                    right: rect.right - border,
-                    bottom: rect.bottom - border,
-                };
-                let frame = CreateSolidBrush(rgb(accent));
-                let fill = CreateSolidBrush(rgb(background));
-                FillRect(dc, &rect, frame);
-                FillRect(dc, &inner, fill);
-                SetTextColor(dc, rgb(accent));
-                let mut wide: Vec<u16> = line.text.encode_utf16().collect();
-                DrawTextW(dc, &mut wide, &mut inner, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                let _ = DeleteObject(HGDIOBJ(frame.0));
-                let _ = DeleteObject(HGDIOBJ(fill.0));
-            }
-            // Three dots marking the corner that resizes.
-            let mark = CreateSolidBrush(rgb(0xC9D2F0));
-            let (side, step) = (sized(3).max(2), sized(6).max(4));
-            for (x, y) in [(1, 1), (2, 1), (1, 2)] {
-                let (right, bottom) =
-                    (client.right - border - (x - 1) * step - 2, client.bottom - border - (y - 1) * step - 2);
-                FillRect(dc, &RECT { left: right - side, top: bottom - side, right, bottom }, mark);
-            }
-            let _ = DeleteObject(HGDIOBJ(mark.0));
-        });
-        SelectObject(dc, previous);
+        let previous_font = SelectObject(dc, HGDIOBJ(font.0));
+        let mut extent = SIZE::default();
+        let _ = GetTextExtentPoint32W(dc, &wide, &mut extent);
+        let (width, height) = (extent.cx.max(0) as usize, extent.cy.max(0) as usize);
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: extent.cx,
+                biHeight: -extent.cy,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let mut mask = None;
+        if width * height > 0
+            && let Ok(bitmap) = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0)
+        {
+            let previous = SelectObject(dc, HGDIOBJ(bitmap.0));
+            // White on black: how white a pixel is says how much of it is ink.
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, COLORREF(0xFF_FFFF));
+            let _ = TextOutW(dc, 0, 0, &wide);
+            let _ = GdiFlush();
+            // SAFETY: the section holds width x height pixels of 4 bytes, and
+            // lives until the lines below.
+            let pixels = std::slice::from_raw_parts(bits.cast::<[u8; 4]>(), width * height);
+            mask = Some(Mask { width, height, alpha: pixels.iter().map(|p| p[1]).collect() });
+            SelectObject(dc, previous);
+            let _ = DeleteObject(HGDIOBJ(bitmap.0));
+        }
+        SelectObject(dc, previous_font);
         let _ = DeleteObject(HGDIOBJ(font.0));
-        let _ = EndPaint(hwnd, &ps);
+        let _ = DeleteDC(dc);
+        mask
     }
 }

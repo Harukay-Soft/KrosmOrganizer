@@ -56,15 +56,6 @@ pub const BUTTON_PRIMARY_TEXT_DARK: Color32 = Color32::from_rgb(0x07, 0x10, 0x2C
 pub const BUTTON_PRIMARY_BG_LIGHT: Color32 = Color32::from_rgb(0x1D, 0x2C, 0x66);
 pub const BUTTON_PRIMARY_TEXT_LIGHT: Color32 = Color32::from_rgb(0xF5, 0xF8, 0xFF);
 
-/// The overlay keeps egui's own fonts: the rest of the interface is in Lilita One.
-pub fn overlay_font(size: f32) -> egui::FontId {
-    egui::FontId::new(size, egui::FontFamily::Name("overlay".into()))
-}
-
-pub fn overlay_mono(size: f32) -> egui::FontId {
-    egui::FontId::new(size, egui::FontFamily::Name("overlay-mono".into()))
-}
-
 /// Lilita One in front of egui's fonts, which stay behind it for the symbols it
 /// lacks, and text widgets two points larger than egui's defaults.
 pub fn install_fonts(ctx: &egui::Context) {
@@ -75,12 +66,7 @@ pub fn install_fonts(ctx: &egui::Context) {
         "ui".into(),
         std::sync::Arc::new(egui::FontData::from_static(crate::assets::UI_FONT_TTF)),
     );
-    for (family, own) in [
-        (FontFamily::Proportional, "overlay"),
-        (FontFamily::Monospace, "overlay-mono"),
-    ] {
-        let original = fonts.families.get(&family).cloned().unwrap_or_default();
-        fonts.families.insert(FontFamily::Name(own.into()), original);
+    for family in [FontFamily::Proportional, FontFamily::Monospace] {
         fonts.families.entry(family).or_default().insert(0, "ui".into());
     }
     // Neither "ui" nor egui's proportional fonts draw arrows; its monospace
@@ -88,6 +74,12 @@ pub fn install_fonts(ctx: &egui::Context) {
     fonts.families.entry(FontFamily::Proportional).or_default().push("Hack".into());
     ctx.set_fonts(fonts);
     ctx.all_styles_mut(|style| {
+        // egui waits half a second from the mouse's last move, however small:
+        // a hand that never quite rests would wait for seconds.
+        style.interaction.tooltip_delay = 0.12;
+        style.interaction.show_tooltips_only_when_still = false;
+        // From one button to the next, the next one's shows at once.
+        style.interaction.tooltip_grace_time = 0.4;
         style.text_styles = [
             (TextStyle::Small, FontId::proportional(11.0)),
             (TextStyle::Body, FontId::proportional(15.0)),
@@ -163,6 +155,16 @@ pub fn apply(ctx: &egui::Context, theme: Theme) {
     visuals.widgets.hovered.corner_radius = round;
     visuals.widgets.active.corner_radius = round;
     visuals.widgets.open.corner_radius = round;
+    // Tips, lists that open: the same glass and rim as the cards.
+    visuals.window_fill = match theme {
+        Theme::Dark => Color32::from_rgb(0x1C, 0x16, 0x33),
+        Theme::Black => Color32::from_rgb(0x0B, 0x09, 0x14),
+        Theme::Light => Color32::from_rgb(0xF3, 0xF6, 0xFD),
+    };
+    visuals.window_stroke = egui::Stroke::new(2.0, match theme {
+        Theme::Dark | Theme::Black => Color32::from_rgb(0x5A, 0x4C, 0x8E),
+        Theme::Light => Color32::from_rgb(0x9A, 0xA8, 0xD6),
+    });
     visuals.window_corner_radius = egui::CornerRadius::same(12);
     visuals.menu_corner_radius = egui::CornerRadius::same(12);
     ctx.set_visuals(visuals);

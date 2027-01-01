@@ -28,8 +28,8 @@ pub const WORDMARK_SVG: &[u8] = include_bytes!("../resources/branding/wordmark.s
 pub const GLYPHS: &[(&str, &str, &[u8])] = glyphs!(
     "combat", "message", "group", "trade", "craft", "challenge", "perceptor", "scale", "launch",
     "shortcuts", "close", "taskbar", "short_names", "on_top", "options", "overlay", "move",
-    "autofocus", "accept", "about", "mount", "eye", "eye_off", "autostart", "maximize",
-    "book", "overlay_open", "overlay_cross"
+    "autofocus", "accept", "about", "mount", "eye", "eye_off", "autostart", "maximize", "motion",
+    "book", "bell", "bell_quiet", "overlay_open", "overlay_cross"
 );
 
 /// Class avatar PNGs keyed by canonical filename stem (lowercase, no

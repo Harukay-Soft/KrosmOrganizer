@@ -20,11 +20,13 @@ use crate::platform::WindowId;
 
 /// Shift is held alone this long before D, so that the client never reads a
 /// bare D, which opens the mount window instead.
-const SHIFT_LEAD: Duration = Duration::from_millis(30);
+const SHIFT_LEAD: Duration = Duration::from_millis(40);
 /// Between the other key changes, for the same reason.
 const KEY_GAP: Duration = Duration::from_millis(30);
 /// Left to the client to read the keys before the keyboard moves on.
-const SETTLE: Duration = Duration::from_millis(150);
+const SETTLE: Duration = Duration::from_millis(80);
+/// A client needs a moment to take the keyboard once it is in front.
+const FOCUS_SETTLE: Duration = Duration::from_millis(120);
 
 /// Marks our own keystrokes, so that the shortcut hook lets them through.
 pub(super) const OWN_INPUT: usize = 0x4B52_4F53;
@@ -44,11 +46,12 @@ fn queue() -> std::sync::MutexGuard<'static, Queue> {
     QUEUE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Brings `window` to the front, presses Shift+D there, then comes back to the
-/// window the click was made in. Nothing is sent unless `window` is in front.
+/// Brings `window` to the front, presses Shift+D there, then comes back to
+/// `back`, the window the click was made in, or stays there. Nothing is sent
+/// unless `window` is in front.
 /// A click on a character already waiting is dropped: a double click must not
 /// mount then dismount.
-pub fn send_mount_key(window: WindowId) {
+pub fn send_mount_key(window: WindowId, back: Option<WindowId>) {
     {
         let mut queue = queue();
         if queue.sending == Some(window) || queue.waiting.contains(&window) {
@@ -59,7 +62,6 @@ pub fn send_mount_key(window: WindowId) {
             return;
         }
     }
-    let back = foreground_window();
     std::thread::spawn(move || send_queued(back));
 }
 
@@ -94,13 +96,15 @@ fn send_queued(back: Option<WindowId>) {
 fn send_to(window: WindowId) {
     // A click on our window takes the keyboard back: try again.
     for _ in 0..3 {
-        focus_window(window);
+        // Already there from the overlay: asked twice, it would only stutter.
+        if foreground_window() != Some(window) {
+            focus_window(window);
+        }
         let deadline = Instant::now() + Duration::from_millis(600);
         while foreground_window() != Some(window) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(15));
         }
-        // The client needs a moment to take the keyboard.
-        std::thread::sleep(Duration::from_millis(120));
+        std::thread::sleep(FOCUS_SETTLE);
         if foreground_window() == Some(window) && press_shift_d(window) {
             std::thread::sleep(SETTLE);
             return;

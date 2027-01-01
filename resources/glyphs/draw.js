@@ -41,6 +41,9 @@ const glyphs = {
   eye: `<path fill-rule="evenodd" d="M2 32C10 18 20 11 32 11s22 7 30 21c-8 14-18 21-30 21S10 46 2 32Z${circle(32, 32, 14)}"/><circle cx="32" cy="32" r="8"/>`,
   eye_off: `<path fill-rule="evenodd" opacity=".55" d="M2 32C10 18 20 11 32 11s22 7 30 21c-8 14-18 21-30 21S10 46 2 32Z${circle(32, 32, 14)}"/><circle cx="32" cy="32" r="8" opacity=".55"/><path stroke="PAINT" stroke-width="8" stroke-linecap="round" d="M10 56L54 8"/>`,
   maximize: `<path fill="none" stroke="PAINT" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" d="M7 20V7h13M44 7h13v13M57 44v13H44M20 57H7V44"/><rect x="20" y="20" width="24" height="24" rx="4"/>`,
+  bell: `<path d="M32 4q5 0 5 6c10 2 15 10 15 20v10l6 9q1 4-3 4H9q-4 0-3-4l6-9V30c0-10 5-18 15-20q0-6 5-6Z"/><path d="M24 56h16q-2 7-8 7t-8-7Z"/>`,
+  bell_quiet: `<g transform="translate(-6 8) scale(.88)"><path d="M32 4q5 0 5 6c10 2 15 10 15 20v10l6 9q1 4-3 4H9q-4 0-3-4l6-9V30c0-10 5-18 15-20q0-6 5-6Z"/><path d="M24 56h16q-2 7-8 7t-8-7Z"/></g><path fill="none" stroke="PAINT" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" d="M45 3H60L46 18H61"/>`,
+  motion: `<path fill="none" stroke="PAINT" stroke-width="6" stroke-linecap="round" d="M4 20h17M9 32h9M4 44h17"/><path fill-rule="evenodd" d="${circle(42, 32, 20)}M36 22l15 10-15 10Z"/>`,
   about: `<path fill-rule="evenodd" d="${circle(32, 32, 28)}${circle(32, 19, 5)}${box(27, 28, 10, 22, 4)}"/>`,
   // The overlay's two buttons: white, tinted by the app. Drawn as pictures so
   // they stay smooth at every size of the bar.
@@ -48,4 +51,11 @@ const glyphs = {
   overlay_cross: `<path fill="none" stroke="WHITE" stroke-width="12" stroke-linecap="round" d="M15 15L49 49M49 15L15 49"/>`,
 };
 const svg = (body) => `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="-2 -2 68 68"><defs><linearGradient id="g" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#8fe9ff"/><stop offset="1" stop-color="#d24fbb"/></linearGradient></defs><g fill="url(#g)">${body.replaceAll('PAINT', 'url(#g)').replaceAll('WHITE', '#fff')}</g></svg>\n`;
+// Brings to the middle the shapes that lean to one side: between the middle of
+// their box and their centre of weight, where the eye puts it.
+const nudge = {
+  combat: [0, -1.5], group: [0.8, -3.2], craft: [-3.6, 5.2], book: [0, -1.2],
+  on_top: [-2.9, 2.9], launch: [3, -3], overlay: [0, -1.2],
+};
+for (const [name, by] of Object.entries(nudge)) glyphs[name] = `<g transform="translate(${by})">${glyphs[name]}</g>`;
 for (const [name, body] of Object.entries(glyphs)) fs.writeFileSync(path.join(__dirname, `${name}.svg`), svg(body));

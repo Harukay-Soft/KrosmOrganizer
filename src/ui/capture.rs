@@ -1,13 +1,16 @@
 use eframe::egui;
-use egui::{Color32, CornerRadius, Frame, Margin, Stroke};
+use egui::{Frame, Margin};
 use rust_i18n::t;
 
 use crate::app::App;
 use crate::movemode::Mode;
-use crate::theme::{self, Theme};
+use crate::theme;
+use crate::ui::{motion, widgets};
 use crate::triggers::{BindingTarget, MouseBtn, Trigger, WheelDir};
 
 pub fn draw(ctx: &egui::Context, app: &mut App) {
+    // Closes at once: the key just picked must be seen.
+    let t = motion::card(ctx, "capture", app.capture_state().is_some());
     let Some(target) = app.capture_state().cloned() else {
         return;
     };
@@ -29,18 +32,6 @@ pub fn draw(ctx: &egui::Context, app: &mut App) {
 
     // Render the modal overlay (semi-transparent backdrop + centered card).
     let screen_rect = ctx.content_rect();
-    let backdrop = match theme {
-        Theme::Dark | Theme::Black => Color32::from_rgba_unmultiplied(0x05, 0x08, 0x18, 0xCC),
-        Theme::Light => Color32::from_rgba_unmultiplied(0xCB, 0xD5, 0xEE, 0xCC),
-    };
-    let card_bg = match theme {
-        Theme::Dark | Theme::Black => theme::BG_ROW_DARK,
-        Theme::Light => theme::BG_ROW_LIGHT,
-    };
-    let card_border = match theme {
-        Theme::Dark | Theme::Black => theme::BORDER_STRONG_DARK,
-        Theme::Light => theme::BORDER_STRONG_LIGHT,
-    };
 
     let target_label = match &target {
         BindingTarget::Account(slot) => {
@@ -57,17 +48,17 @@ pub fn draw(ctx: &egui::Context, app: &mut App) {
     egui::Area::new(egui::Id::unique("capture_overlay"))
         .order(egui::Order::Foreground)
         .fixed_pos(screen_rect.left_top())
+        .fade_in(false)
         .show(ctx, |ui| {
+            ui.multiply_opacity(t);
             ui.painter()
-                .rect_filled(screen_rect, CornerRadius::same(14), backdrop);
+                .rect_filled(screen_rect, 0.0, widgets::backdrop(theme));
 
-            let card_size = egui::vec2(280.0, 140.0);
+            let card_size = egui::vec2(330.0, 190.0);
             let card_rect = egui::Rect::from_center_size(screen_rect.center(), card_size);
-            ui.scope_builder(egui::UiBuilder::new().max_rect(card_rect), |ui| {
-                Frame::new()
-                    .fill(card_bg)
-                    .corner_radius(CornerRadius::same(10))
-                    .stroke(Stroke::new(1.0, card_border))
+            motion::grow(ui, t, card_rect, |ui| ui.scope_builder(egui::UiBuilder::new().max_rect(card_rect), |ui| {
+                let card = ui.painter().add(egui::Shape::Noop);
+                let shown = Frame::new()
                     .inner_margin(Margin::symmetric(18, 16))
                     .show(ui, |ui| {
                         ui.set_min_size(card_size - egui::vec2(36.0, 32.0));
@@ -75,7 +66,7 @@ pub fn draw(ctx: &egui::Context, app: &mut App) {
                             ui.label(
                                 egui::RichText::new(t!("binding.modal_title").to_uppercase())
                                     .size(13.0)
-                                    .color(theme::text_tertiary(theme)),
+                                    .color(widgets::lavender(theme)),
                             );
                             ui.add_space(6.0);
                             ui.label(
@@ -85,15 +76,7 @@ pub fn draw(ctx: &egui::Context, app: &mut App) {
                                     .color(theme::text_primary(theme)),
                             );
                             ui.add_space(14.0);
-                            let active = match theme {
-                                Theme::Dark | Theme::Black => theme::ACTIVE_DARK,
-                                Theme::Light => theme::ACTIVE_LIGHT,
-                            };
-                            ui.label(
-                                egui::RichText::new("\u{2026}")
-                                    .size(22.0)
-                                    .color(active),
-                            );
+                            widgets::glyph(ui, "shortcuts", 34.0);
                             ui.add_space(10.0);
                             ui.label(
                                 egui::RichText::new(t!("binding.prompt"))
@@ -108,7 +91,8 @@ pub fn draw(ctx: &egui::Context, app: &mut App) {
                             );
                         });
                     });
-            });
+                ui.painter().set(card, widgets::card(theme, shown.response.rect));
+            }));
         });
 }
 

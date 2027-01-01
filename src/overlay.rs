@@ -18,6 +18,8 @@ use eframe::egui::{self, Color32, Pos2, Rect, Vec2, ViewportId};
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 
+use crate::tint::Chosen;
+use crate::ui::widgets::mix;
 use crate::platform::{overlay as native, OverlayWindow, WindowId};
 use crate::theme::{self, Theme};
 use crate::triggers::SlotKey;
@@ -76,6 +78,7 @@ pub const HEAD_DEFAULT: f32 = 40.0;
 pub const OVERLAY_TITLE: &str = "KrosmOrganizer overlay";
 pub const TIP_TITLE: &str = "KrosmOrganizer overlay tooltip";
 pub const MENU_TITLE: &str = "KrosmOrganizer overlay menu";
+pub const SUB_TITLE: &str = "KrosmOrganizer overlay colours";
 
 /// How long the bar stays up once neither Dofus nor KrosmOrganizer is in front.
 /// Alt-Tab, or a click on the taskbar, briefly puts another window in front:
@@ -83,7 +86,7 @@ pub const MENU_TITLE: &str = "KrosmOrganizer overlay menu";
 pub const HIDE_DELAY: Duration = Duration::from_millis(150);
 
 /// Hover time before a head shows its tooltip.
-pub const TIP_DELAY: Duration = Duration::from_millis(350);
+pub const TIP_DELAY: Duration = Duration::from_millis(150);
 
 /// How long a clicked head stays highlighted while its client comes to
 /// the front. The foreground switch isn't instant: reading it back right
@@ -96,6 +99,10 @@ pub fn overlay_viewport() -> ViewportId {
 
 pub fn tip_viewport() -> ViewportId {
     ViewportId::from_hash_of("krosmorganizer-overlay-tooltip")
+}
+
+pub fn sub_viewport() -> ViewportId {
+    ViewportId::from_hash_of("overlay_sub")
 }
 
 pub fn menu_viewport() -> ViewportId {
@@ -117,9 +124,17 @@ pub struct Slot {
     pub key: SlotKey,
     pub window: WindowId,
     pub icon: Option<egui::TextureHandle>,
+    /// Of the colour behind the head, in degrees.
+    pub hue: Option<f32>,
+    /// The colour the player gave it instead.
+    pub chosen: Option<Chosen>,
     pub initials: String,
     pub class: Option<String>,
     pub binding: Option<String>,
+    /// A Dofus Rétro client, which the menu can mount.
+    pub mount: bool,
+    /// The main character, marked with a star.
+    pub main: bool,
 }
 
 /// Something the overlay viewport did that App must persist or act on.
@@ -129,6 +144,8 @@ pub enum Event {
     Moved((i32, i32)),
     Resized(f32),
     Menu(MenuAction),
+    /// "Mount / dismount" was picked for that client.
+    Mount(WindowId),
     /// A head was clicked and its client brought forward.
     Focused(SlotKey),
 }
@@ -162,6 +179,7 @@ pub struct State {
     pub window: Option<OverlayWindow>,
     pub tip_window: Option<OverlayWindow>,
     pub menu_window: Option<OverlayWindow>,
+    pub sub_window: Option<OverlayWindow>,
     /// Client in front, kept while KrosmOrganizer itself is (menu, main window).
     pub front: Option<SlotKey>,
     /// Client just clicked, still on its way to the front.
@@ -209,6 +227,17 @@ pub struct Menu {
     pub activated: bool,
     /// The menu window got the focus: losing it now means a click elsewhere.
     pub focused: bool,
+    /// The colours, open beside their row.
+    pub sub: Option<Sub>,
+}
+
+/// What opens beside a row of the menu.
+#[derive(Clone, Debug)]
+pub struct Sub {
+    pub items: Vec<(MenuEntry, Option<MenuAction>)>,
+    /// Since when the pointer is on another row: it closes a moment later, so
+    /// that crossing one on the way to it doesn't lose it.
+    pub leaving: Option<Instant>,
 }
 
 pub type Shared = Arc<Mutex<State>>;
@@ -248,20 +277,44 @@ pub const TIP_GAP: f32 = 6.0;
 pub const TIP_PAD: Vec2 = Vec2::new(8.0, 5.0);
 /// Padding of the shortcut pill in the tooltip.
 pub const PILL_PAD: Vec2 = Vec2::new(6.0, 2.0);
-/// Opacity of the heads that aren't lit.
-pub const DIM_ALPHA: u8 = 115;
-pub const BAR_RADIUS: u8 = 10;
-pub const TIP_RADIUS: u8 = 6;
+/// Of the three windows: what Windows 11 cuts its own to, which the rim has
+/// to follow.
+pub const RADIUS: f32 = 8.0;
 pub const PILL_RADIUS: u8 = 4;
 
-/// `(fill, border)` of the bar and the tooltip.
-pub fn bar_colors(theme: Theme) -> (Color32, Color32) {
-    let [r, g, b, _] = theme::window_bg(theme).to_array();
-    let border = match theme {
-        Theme::Dark | Theme::Black => Color32::from_white_alpha(36),
-        Theme::Light => Color32::from_black_alpha(46),
+/// Top and bottom of the glass the three windows are made of.
+pub fn glass_colors(theme: Theme) -> (Color32, Color32) {
+    match theme {
+        Theme::Dark => (Color32::from_rgb(0x2B, 0x23, 0x4C), Color32::from_rgb(0x12, 0x0D, 0x24)),
+        Theme::Black => (Color32::from_rgb(0x0E, 0x0B, 0x18), Color32::from_rgb(0x05, 0x04, 0x09)),
+        Theme::Light => (Color32::from_rgb(0xFB, 0xFC, 0xFF), Color32::from_rgb(0xE3, 0xEA, 0xF8)),
+    }
+}
+
+/// Top and bottom of the square behind a head: the glass, lightly tinted in
+/// its colour, a little more in one the player chose.
+pub fn head_colors(theme: Theme, slot: &Slot, bright: bool) -> (Color32, Color32) {
+    let (color, much) = match (slot.chosen, slot.hue) {
+        (Some(chosen), _) => {
+            let [r, g, b] = chosen.rgb();
+            (Color32::from_rgb(r, g, b), 0.20)
+        }
+        (None, Some(hue)) => (hsv(hue, 0.80, 0.85), 0.10),
+        // The interface's own violet.
+        (None, None) => (hsv(250.0, 0.45, 0.85), 0.06),
     };
-    (Color32::from_rgba_unmultiplied(r, g, b, 235), border)
+    let much = if bright { much + 0.06 } else { much };
+    let (top, bottom) = glass_colors(theme);
+    (mix(top, color, much), mix(bottom, color, much * 0.7))
+}
+
+/// Hue in degrees, saturation and value as in a colour picker.
+fn hsv(hue: f32, saturation: f32, value: f32) -> Color32 {
+    let part = |n: f32| {
+        let k = (n + hue / 60.0) % 6.0;
+        ((value - value * saturation * k.min(4.0 - k).clamp(0.0, 1.0)) * 255.0).round() as u8
+    };
+    Color32::from_rgb(part(5.0), part(3.0), part(1.0))
 }
 
 /// Outline of the lit head, check mark of the menu.
@@ -269,14 +322,6 @@ pub fn active_color(theme: Theme) -> Color32 {
     match theme {
         Theme::Dark | Theme::Black => theme::ACTIVE_DARK,
         Theme::Light => theme::ACTIVE_LIGHT,
-    }
-}
-
-/// Disc behind the initials.
-pub fn initials_disc(theme: Theme) -> Color32 {
-    match theme {
-        Theme::Dark | Theme::Black => Color32::from_rgb(0x3A, 0x3A, 0x33),
-        Theme::Light => Color32::from_rgb(0xD9, 0xD6, 0xCE),
     }
 }
 
@@ -424,11 +469,11 @@ impl Geometry {
         let handle = self.resize_handle();
         let scale = handle.width() / 12.0;
         let corner = handle.max - Vec2::splat(3.0 * scale);
-        let marks = [4.5, 9.0].map(|len| {
+        let marks = [3.4, 6.8].map(|len| {
             let len = len * scale;
             [corner - Vec2::new(len, 0.0), corner - Vec2::new(0.0, len)]
         });
-        (marks, (2.2 * scale).clamp(2.0, 3.5))
+        (marks, (1.7 * scale).clamp(1.5, 2.7))
     }
 }
 
@@ -569,12 +614,7 @@ pub fn end_gesture(st: &mut State, window: OverlayWindow, hit: Option<Hit>, ppp:
             st.events.push(Event::Resized(st.head));
         }
         Some(Gesture::Press(i)) if hit == Some(Hit::Slot(i)) => {
-            if let Some(slot) = st.slots.get(i) {
-                crate::platform::focus_window(slot.window);
-                st.front = Some(slot.key.clone());
-                st.pending_front = Some((slot.window, Instant::now()));
-                st.events.push(Event::Focused(slot.key.clone()));
-            }
+            select(st, i);
         }
         Some(Gesture::PressOpen) if hit == Some(Hit::Open) => {
             st.events.push(Event::Menu(MenuAction::OpenMain));
@@ -583,6 +623,17 @@ pub fn end_gesture(st: &mut State, window: OverlayWindow, hit: Option<Hit>, ppp:
         Some(Gesture::PressCloseAll) if hit == Some(Hit::CloseAll) => st.ask_close_all = true,
         _ => {}
     }
+}
+
+/// Brings the client of head `i` to the front: a click, on either button.
+pub fn select(st: &mut State, i: usize) -> Option<WindowId> {
+    let slot = st.slots.get(i)?;
+    let (window, key) = (slot.window, slot.key.clone());
+    crate::platform::focus_window(window);
+    st.front = Some(key.clone());
+    st.pending_front = Some((window, Instant::now()));
+    st.events.push(Event::Focused(key));
+    Some(window)
 }
 
 /// The head the pointer rests on, outside any gesture.
@@ -624,7 +675,10 @@ pub fn wanted_tip(st: &mut State, hovered: Option<TipAt>) -> (Option<Tip>, Optio
     let tip = match i {
         TipAt::Slot(n) => st.slots.get(n).map(|slot| Tip {
             name: slot.key.clone(),
-            detail: slot.class.clone(),
+            detail: match (slot.class.clone(), slot.main.then(|| t!("main_character.section"))) {
+                (Some(class), Some(main)) => Some(format!("{class} · {main}")),
+                (class, main) => class.or(main.map(|m| m.into_owned())),
+            },
             binding: slot.binding.clone(),
             at: i,
         }),
@@ -678,15 +732,24 @@ pub fn pick(st: &mut State, action: MenuAction, previous: Option<WindowId>) -> O
         MenuAction::Display(d) => st.display = d,
         MenuAction::Visibility(v) => st.visibility = v,
         // Nothing to do but hand the foreground back.
-        MenuAction::Cancel => return previous,
+        MenuAction::Cancel | MenuAction::Colors(_) => return previous,
+        MenuAction::Mount(window) => {
+            st.events.push(Event::Mount(window));
+            return Some(window);
+        }
         MenuAction::OpenMain
+        | MenuAction::Paint(..)
         | MenuAction::Disable
         | MenuAction::Close(_)
         | MenuAction::CloseAll => {}
     }
     st.events.push(Event::Menu(action));
     // No foreground to hand back to a client that is closing.
-    (!matches!(action, MenuAction::OpenMain | MenuAction::CloseAll)).then_some(previous).flatten()
+    match action {
+        MenuAction::OpenMain | MenuAction::CloseAll => None,
+        MenuAction::Close(window) => previous.filter(|p| *p != window),
+        _ => previous,
+    }
 }
 
 /// Hands the foreground back to `window` once the menu is gone, unless it
@@ -767,12 +830,18 @@ pub enum MenuAction {
     Visibility(Visibility),
     OpenMain,
     Disable,
+    /// Sends that one client its mount shortcut, once.
+    Mount(WindowId),
     /// Closes that client (`crate::close`).
     Close(WindowId),
     /// Closes every client, confirmed.
     CloseAll,
     /// "No" to the confirmation.
     Cancel,
+    /// Shows the colours for that client's head.
+    Colors(WindowId),
+    /// Gives it one. None: back to the one picked for it.
+    Paint(WindowId, Option<Chosen>),
 }
 
 impl MenuAction {
@@ -780,6 +849,18 @@ impl MenuAction {
     pub fn is_destructive(self) -> bool {
         matches!(self, MenuAction::Disable | MenuAction::Close(_) | MenuAction::CloseAll)
     }
+}
+
+/// The colours to choose from for the head of `window`.
+pub fn color_menu(st: &State, window: WindowId) -> Vec<(MenuEntry, Option<MenuAction>)> {
+    let Some(slot) = st.slots.iter().find(|slot| slot.window == window) else { return Vec::new() };
+    let item = |label: String, color: Option<Chosen>| {
+        let checked = slot.chosen == color;
+        (MenuEntry::Item { label, checked }, Some(MenuAction::Paint(window, color)))
+    };
+    let mut items = vec![item(t!("overlay.color_auto").into_owned(), None)];
+    items.extend(Chosen::all().map(|c| item(t!(format!("colors.{}", c.name())).into_owned(), Some(c))));
+    items
 }
 
 /// What the cross asks before closing anything. "No" comes last: where the
@@ -796,15 +877,23 @@ pub fn confirm_close_all() -> Vec<(MenuEntry, Option<MenuAction>)> {
 }
 
 /// The right-click menu. `on` is what is under the pointer: a head offers
-/// to close its client and nothing else, the rest of the bar its options.
+/// to mount (Dofus Rétro) and to close its client, the rest of the bar its options.
 pub fn menu(st: &State, on: Option<Hit>) -> Vec<(MenuEntry, Option<MenuAction>)> {
     use MenuAction as A;
     if let Some(Hit::Slot(i)) = on
         && let Some(slot) = st.slots.get(i)
     {
         let label = t!("overlay.close", name = slot.key).into_owned();
-        let entry = MenuEntry::Item { label, checked: false };
-        return vec![(entry, Some(A::Close(slot.window)))];
+        let close = (MenuEntry::Item { label, checked: false }, Some(A::Close(slot.window)));
+        let label = t!("overlay.color").into_owned();
+        let color = (MenuEntry::Item { label, checked: false }, Some(A::Colors(slot.window)));
+        let mut items = vec![close, (MenuEntry::Separator, None), color];
+        if slot.mount {
+            let label = t!("overlay.mount").into_owned();
+            let mount = (MenuEntry::Item { label, checked: false }, Some(A::Mount(slot.window)));
+            items.splice(0..0, [mount, (MenuEntry::Separator, None)]);
+        }
+        return items;
     }
     let header = |label: std::borrow::Cow<'_, str>| (MenuEntry::Header(label.into_owned()), None);
     let item = |label: std::borrow::Cow<'_, str>, checked: bool, action: MenuAction| {
@@ -1199,9 +1288,13 @@ mod tests {
             key: "Kiwi".into(),
             window: WindowId::test(1),
             icon: None,
+            hue: None,
+            chosen: None,
             initials: "Ki".into(),
             class: Some("Cra".into()),
             binding: Some("F1".into()),
+            mount: false,
+            main: false,
         });
         st
     }
@@ -1263,13 +1356,30 @@ mod tests {
     }
 
     #[test]
+    fn mounting_from_the_menu_is_for_retro_and_sent_once() {
+        let mut st = state_with_slot();
+        let actions = |st: &State| -> Vec<MenuAction> {
+            menu(st, Some(Hit::Slot(0))).into_iter().filter_map(|(_, a)| a).collect()
+        };
+        let window = WindowId::test(1);
+        assert_eq!(actions(&st), [MenuAction::Close(window), MenuAction::Colors(window)]);
+        st.slots[0].mount = true;
+        let of_retro = [MenuAction::Mount(window), MenuAction::Close(window), MenuAction::Colors(window)];
+        assert_eq!(actions(&st), of_retro);
+        // The player stays there, wherever they came from.
+        let before = Some(WindowId::test(7));
+        assert_eq!(pick(&mut st, MenuAction::Mount(window), before), Some(window));
+        assert_eq!(st.events, [Event::Mount(window)]);
+    }
+
+    #[test]
     fn menu_offers_to_close_the_head_under_the_pointer() {
         let st = state_with_slot();
         let actions = |on| -> Vec<MenuAction> {
             menu(&st, on).into_iter().filter_map(|(_, a)| a).collect()
         };
         let close = MenuAction::Close(WindowId::test(1));
-        assert_eq!(actions(Some(Hit::Slot(0))), [close]);
+        assert_eq!(actions(Some(Hit::Slot(0))), [close, MenuAction::Colors(WindowId::test(1))]);
         for on in [None, Some(Hit::Grip), Some(Hit::Bar), Some(Hit::Open), Some(Hit::Slot(1))] {
             assert!(!actions(on).contains(&close), "{on:?}");
         }

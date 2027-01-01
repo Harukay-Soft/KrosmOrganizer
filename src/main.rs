@@ -4,9 +4,11 @@ rust_i18n::i18n!("locales", fallback = "en");
 
 mod app;
 mod assets;
+mod banner;
 mod class_icon;
 mod close;
 mod config;
+mod confirm;
 mod dofus;
 mod hooks;
 mod i18n;
@@ -15,8 +17,10 @@ mod notify;
 mod overlay;
 mod platform;
 mod theme;
+mod tint;
 mod tray;
 mod triggers;
+mod turn;
 mod ui;
 mod update;
 
@@ -31,11 +35,12 @@ use platform::single_instance::{self, AcquireResult};
 /// Given by the "start with Windows" entry: go straight to the background.
 const BACKGROUND_ARG: &str = "--background";
 
-/// The exe an update just put in place, started once this one is closing.
+/// The exe to start once this one is closing: the one an update just put in
+/// place, or the same one for a restart.
 static RELAUNCH: OnceLock<PathBuf> = OnceLock::new();
 
 fn main() -> eframe::Result<()> {
-    // After an update, the previous instance needs a moment to leave.
+    // After an update or a restart, the previous instance needs a moment to leave.
     let mut tries = if std::env::args().any(|a| a == platform::UPDATED_ARG) { 100 } else { 0 };
     let instance = loop {
         match single_instance::acquire_or_signal_existing() {

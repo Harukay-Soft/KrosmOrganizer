@@ -25,9 +25,9 @@ pub const DELAY_DEFAULT: u32 = 150;
 /// A click closer than this to the one before switches nothing.
 const COOLDOWN: Duration = Duration::from_millis(96);
 
-/// Size of the indicator, in percent.
-pub const SCALE_MIN: u32 = 60;
-pub const SCALE_MAX: u32 = 200;
+/// Size of the indicator, in percent. Any smaller, its text is hard to read.
+pub const SCALE_MIN: u32 = 55;
+pub const SCALE_MAX: u32 = 270;
 pub const SCALE_DEFAULT: u32 = 100;
 
 /// Where the user left the indicator, and how large. The bottom right
@@ -134,6 +134,11 @@ impl Mode {
         }
     }
 
+    /// What the indicator says of the mode.
+    pub fn line(self, on: bool) -> Line {
+        Line { mode: self, on, text: self.indicator_text(on) }
+    }
+
     fn indicator_text(self, on: bool) -> String {
         match (self, on) {
             (Mode::Move, true) => t!("move.indicator_on"),
@@ -142,6 +147,45 @@ impl Mode {
             (Mode::Quest, false) => t!("quest.indicator_off"),
         }
         .into_owned()
+    }
+}
+
+/// How long a game must have been closed before its mode stops: a client may
+/// drop out of one scan.
+const CLOSED_FOR: Duration = Duration::from_secs(3);
+
+/// Follows one mode's game, to stop a mode left on once the game is closed.
+/// A mode turned on before the game is started waits for it.
+#[derive(Debug, Default)]
+pub struct GameWatch {
+    seen: bool,
+    closed_at: Option<Instant>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Keep,
+    /// The game is gone: look again after this long.
+    Wait(Duration),
+    Stop,
+}
+
+impl GameWatch {
+    /// `on`: the mode is on. `open`: a client of its game is running.
+    pub fn check(&mut self, now: Instant, on: bool, open: bool) -> Verdict {
+        if !on || open {
+            *self = Self { seen: on, closed_at: None };
+            return Verdict::Keep;
+        }
+        if !self.seen {
+            return Verdict::Keep;
+        }
+        let waited = now.duration_since(*self.closed_at.get_or_insert(now));
+        if waited < CLOSED_FOR {
+            return Verdict::Wait(CLOSED_FOR - waited);
+        }
+        *self = Self::default();
+        Verdict::Stop
     }
 }
 
@@ -177,6 +221,7 @@ fn state(mode: Mode) -> &'static State {
 /// One line of the on-screen indicator: green while its mode is on, red for
 /// a few seconds once it is off.
 pub struct Line {
+    pub mode: Mode,
     pub text: String,
     pub on: bool,
 }
@@ -271,7 +316,7 @@ fn show_state(off: &[Mode]) {
         .filter(|&mode| state(mode).show_indicator.load(Ordering::Relaxed))
         .filter_map(|mode| {
             let on = is_active(mode);
-            (on || off.contains(&mode)).then(|| Line { text: mode.indicator_text(on), on })
+            (on || off.contains(&mode)).then(|| Line { mode, text: mode.indicator_text(on), on })
         })
         .collect();
     platform::move_indicator(lines);
@@ -333,6 +378,23 @@ mod tests {
         assert!(accept(&mut last, start));
         assert!(!accept(&mut last, start + Duration::from_millis(50)));
         assert!(accept(&mut last, start + Duration::from_millis(200)));
+    }
+
+    #[test]
+    fn a_mode_stops_a_little_after_its_game_is_closed() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut watch = GameWatch::default();
+        // Turned on before the game: waits for it.
+        assert_eq!(watch.check(at(0), true, false), Verdict::Keep);
+        assert_eq!(watch.check(at(9000), true, true), Verdict::Keep);
+        // Gone for one scan, then back: nothing stops.
+        assert_eq!(watch.check(at(10_000), true, false), Verdict::Wait(CLOSED_FOR));
+        assert_eq!(watch.check(at(11_000), true, true), Verdict::Keep);
+        // Closed for good.
+        assert_eq!(watch.check(at(20_000), true, false), Verdict::Wait(CLOSED_FOR));
+        assert_eq!(watch.check(at(23_000), true, false), Verdict::Stop);
+        assert_eq!(watch.check(at(23_001), false, false), Verdict::Keep);
     }
 
     #[test]

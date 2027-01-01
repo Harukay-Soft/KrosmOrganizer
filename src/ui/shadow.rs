@@ -36,9 +36,24 @@ fn stands_on_theme(text: &TextShape, dark: bool) -> bool {
         .override_text_color
         .or_else(|| text.galley.job.sections.first().map(|s| s.format.color))
         .filter(|&c| c != Color32::PLACEHOLDER)
-        .unwrap_or(text.fallback_color);
+        .unwrap_or(text.fallback_color)
+        .to_opaque();
     let light = (u32::from(ink.r()) * 3 + u32::from(ink.g()) * 6 + u32::from(ink.b())) / 10;
     if dark { light > 90 } else { light < 170 }
+}
+
+/// How opaque `text` is painted, 0 to 1: a fade only reaches the glyphs, not
+/// the colours asked for. Its shadow fades with it.
+fn opacity(text: &TextShape) -> f32 {
+    let glyph = text.galley.rows.iter().find_map(|row| {
+        let visuals = &row.row.visuals;
+        visuals.mesh.vertices.get(visuals.glyph_vertex_range.start).map(|v| v.color)
+    });
+    let ink = text
+        .override_text_color
+        .or(glyph.filter(|&c| c != Color32::PLACEHOLDER))
+        .unwrap_or(text.fallback_color);
+    f32::from(ink.a()) / 255.0 * text.opacity_factor
 }
 
 fn shade(shape: &mut Shape, color: Color32, dark: bool) {
@@ -47,7 +62,8 @@ fn shade(shape: &mut Shape, color: Color32, dark: bool) {
         Shape::Text(text) if stands_on_theme(text, dark) => {
             let mut under = text.clone();
             under.pos += OFFSET;
-            under.override_text_color = Some(color);
+            under.override_text_color = Some(color.gamma_multiply(opacity(text)));
+            under.opacity_factor = 1.0;
             under.underline = Stroke::NONE;
             let above = std::mem::replace(shape, Shape::Noop);
             *shape = Shape::Vec(vec![Shape::Text(under), above]);

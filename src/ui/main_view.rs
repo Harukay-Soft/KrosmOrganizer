@@ -11,6 +11,7 @@ use crate::dofus::{DetectedWindow, Game};
 use crate::movemode::{self, Mode};
 use crate::notify::Kind;
 use crate::ui::settings::autofocus::full_label;
+use crate::ui::motion;
 use crate::ui::widgets;
 use crate::platform::{self, WindowId};
 use crate::theme::{self, Theme};
@@ -31,6 +32,9 @@ pub fn draw(ui: &mut egui::Ui, app: &mut App) {
             .collect();
 
     let conflicts = app.conflicting_triggers();
+
+    // What a short list leaves free, above the shortcuts.
+    let spare = (ui.available_height() - app.content_height()).max(0.0);
 
     // Out of the scrolling list, so that it is never pushed off the window.
     let bottom = egui::Panel::bottom("activation")
@@ -54,14 +58,17 @@ pub fn draw(ui: &mut egui::Ui, app: &mut App) {
             let scroll = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_max_width(ui.available_width() - f32::from(BAR_ROOM));
                 super::update::draw_banner(ui, app);
-                draw_summary(ui, theme, ordered.len(), || app.request_refresh());
+                draw_summary(ui, theme, ordered.len(), || app.refresh_list());
                 ui.add_space(10.0);
 
                 if ordered.is_empty() {
+                    ui.add_space(spare / 2.0);
                     draw_empty_state(ui, theme);
+                    ui.add_space(spare / 2.0);
                 } else {
                     draw_account_lists(ui, theme, app, &ordered, &conflicts);
                     draw_close_all(ui, theme, app);
+                    ui.add_space(spare);
                 }
 
                 draw_conflict_banner(ui, theme, &conflicts);
@@ -70,7 +77,7 @@ pub fn draw(ui: &mut egui::Ui, app: &mut App) {
                 let accounts: Vec<&DetectedWindow> = ordered.iter().collect();
                 draw_shortcuts(ui, theme, app, &accounts, &conflicts);
             });
-            app.set_content_height(ctx, scroll.content_size.y + 24.0 + bottom);
+            app.set_content_height(ctx, scroll.content_size.y - spare + 24.0 + bottom);
         });
     draw_toast(ctx, theme, app);
 }
@@ -121,7 +128,7 @@ fn close_all_button(ui: &mut egui::Ui, theme: Theme, label: &str) -> egui::Respo
     response
 }
 
-/// Short note at the top of the window after the order changed.
+/// Short note at the top of the window: what was asked is done, or failed.
 fn draw_toast(ctx: &egui::Context, theme: Theme, app: &App) {
     let Some((toast, until)) = app.toast() else { return };
     let text = match toast {
@@ -130,35 +137,45 @@ fn draw_toast(ctx: &egui::Context, theme: Theme, app: &App) {
         Toast::CopyFailed => t!("main.copy_failed"),
         Toast::Exported => t!("settings.exported"),
         Toast::FileFailed => t!("settings.file_failed"),
+        Toast::SoundFailed => t!("overlay.turn_failed"),
         Toast::Imported => t!("settings.imported"),
         Toast::Reset => t!("settings.reset_done"),
         Toast::MountSent => t!("main.mount_sent", name = app.mount_name()),
+        Toast::Refreshed => t!("main.refreshed"),
+        Toast::UpToDate => t!("update.up_to_date"),
+        Toast::UpdateFound(version) => t!("update.available", version = version),
+        Toast::CheckFailed => t!("update.check_failed"),
     };
+    let failed = matches!(
+        toast,
+        Toast::CopyFailed | Toast::FileFailed | Toast::SoundFailed | Toast::CheckFailed
+    );
     let left = until.saturating_duration_since(std::time::Instant::now());
     if left.is_zero() {
         return;
     }
-    ctx.request_repaint_after(left);
+    let opacity = motion::leaving(ctx, left.as_secs_f32());
     egui::Area::new(egui::Id::unique("toast"))
         .order(egui::Order::Tooltip)
         .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 46.0))
         .interactable(false)
         .show(ctx, |ui| {
-            // Light ink on a solid dark note: the text's shadow smears on a
-            // light fill.
-            Frame::new()
-                .fill(theme::window_bg(theme))
-                .stroke(Stroke::new(widgets::RIM, widgets::accent(theme)))
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::symmetric(14, 8))
-                .show(ui, |ui| {
+            ui.multiply_opacity(opacity);
+            let behind = ui.painter().add(egui::Shape::Noop);
+            let shown = Frame::new()
+                .inner_margin(Margin::symmetric(14, 9))
+                .show(ui, |ui| ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 9.0;
+                    widgets::glyph(ui, if failed { "close" } else { "accept" }, 18.0);
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(text).size(14.0).color(theme::text_primary(theme)),
                         )
                         .extend(),
                     );
-                });
+                }));
+            let note = widgets::card(theme, shown.response.rect);
+            ui.painter().set(behind, note);
         });
 }
 
@@ -180,15 +197,17 @@ fn draw_active_buttons(ui: &mut egui::Ui, ctx: &egui::Context, theme: Theme, app
             if response.hovered() && !selected {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            let (pane, text) = if selected {
-                (widgets::banded(rect, 14.0, fill), Color32::WHITE)
-            } else {
-                (
-                    widgets::glass(theme, rect, 14.0, None, response.hovered()),
-                    theme::text_tertiary(theme),
-                )
-            };
-            ui.painter().add(egui::Shape::Vec(pane));
+            let lit = motion::toggle(ui.ctx(), response.id, selected);
+            if lit < 1.0 {
+                let pane = widgets::glass(theme, rect, 14.0, None, response.hovered());
+                ui.painter().add(egui::Shape::Vec(pane));
+            }
+            if lit > 0.0 {
+                let mut over = ui.painter().clone();
+                over.multiply_opacity(lit);
+                over.add(egui::Shape::Vec(widgets::banded(rect, 14.0, fill)));
+            }
+            let text = mix(theme::text_tertiary(theme), Color32::WHITE, lit);
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -199,6 +218,11 @@ fn draw_active_buttons(ui: &mut egui::Ui, ctx: &egui::Context, theme: Theme, app
             if response.clicked() && !selected {
                 asked = Some(wanted);
             }
+            response.on_hover_text(match wanted {
+                true if app.activate_puts_away() => t!("main.enabled_tip_tray"),
+                true => t!("main.enabled_tip"),
+                false => t!("main.disabled_tip"),
+            });
         }
     });
     match asked {
@@ -245,13 +269,8 @@ fn refresh_button(ui: &mut egui::Ui, theme: Theme) -> egui::Response {
     if response.hovered() {
         ui.painter().rect_filled(rect, 4.0, theme::hover_bg(theme));
     }
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        "\u{27F3}",
-        egui::FontId::proportional(16.0),
-        theme::text_secondary(theme),
-    );
+    let turn = motion::spin(ui.ctx(), response.id, response.clicked(), false);
+    widgets::refresh_mark(ui.painter(), rect.center(), turn, theme::text_secondary(theme));
     response.on_hover_text(t!("header.tooltip_refresh").to_string())
 }
 
@@ -261,13 +280,13 @@ fn draw_empty_state(ui: &mut egui::Ui, theme: Theme) {
         ui.label(
             egui::RichText::new(t!("main.empty_title").to_string())
                 .size(15.0)
-                .color(theme::text_tertiary(theme)),
+                .color(theme::text_primary(theme)),
         );
         ui.add_space(6.0);
         ui.label(
             egui::RichText::new(t!("main.empty_hint").to_string())
                 .size(13.0)
-                .color(theme::text_tertiary(theme)),
+                .color(theme::text_primary(theme)),
         );
     });
 }
@@ -343,7 +362,8 @@ fn draw_notice_header(ui: &mut egui::Ui, theme: Theme, app: &mut App, title: &st
                 let on = prefs.is_on(kind);
                 let (rect, response) = ui.allocate_exact_size(widgets::NOTICE, Sense::click());
                 let hovered = response.hovered();
-                widgets::paint_notice(ui, theme, kind_picture(kind), rect, on, false, hovered);
+                let lit = motion::toggle(ui.ctx(), response.id, on);
+                widgets::paint_notice(ui, theme, kind_picture(kind), rect, lit, false, hovered);
                 if hovered {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
@@ -358,20 +378,29 @@ fn draw_notice_header(ui: &mut egui::Ui, theme: Theme, app: &mut App, title: &st
                 egui::RichText::new(t!("autofocus.everyone"))
                     .size(13.0)
                     .strong()
-                    .color(widgets::accent(theme)),
+                    .color(widgets::game_color(theme, Game::Retro)),
             );
             span = span.union(label.rect);
             let pill = span.expand2(EVERYONE_PADDING);
+            let gold = widgets::game_color(theme, Game::Retro);
             let title = ui.painter().layout_no_wrap(
                 t!("autofocus.label").into_owned(),
                 egui::FontId::proportional(11.5),
-                widgets::accent(theme),
+                gold,
             );
+            // The title, then a "?" that says what it is.
+            const MARK: f32 = 12.5;
+            let named = title.size().x + 4.0 + MARK;
             let middle = pill.center().x;
-            ui.painter()
-                .set(frame, widgets::everyone_frame(theme, pill, middle, title.size().x));
-            let at = egui::pos2(middle - title.size().x / 2.0, pill.top() - 3.0 - title.size().y / 2.0);
-            ui.painter().galley(at, title, widgets::accent(theme));
+            ui.painter().set(frame, widgets::everyone_frame(theme, pill, middle, named));
+            let (left, y) = (middle - named / 2.0, pill.top() - 3.0);
+            ui.painter().galley(egui::pos2(left, y - title.size().y / 2.0), title, gold);
+            let mark = egui::pos2(left + named - MARK / 2.0, y);
+            let mark = egui::Rect::from_center_size(mark, Vec2::splat(MARK));
+            let help = ui.interact(mark, ui.scope_id().with("autofocus-help"), Sense::hover());
+            let color = if help.hovered() { theme::text_primary(theme) } else { gold };
+            widgets::paint_question(ui, mark, color);
+            help.on_hover_text(t!("autofocus.about"));
         });
     });
     app.set_autofocus(prefs);
@@ -380,15 +409,16 @@ fn draw_notice_header(ui: &mut egui::Ui, theme: Theme, app: &mut App, title: &st
 /// A game's name, with the light of the mode that turns its pages.
 fn draw_game_title(ui: &mut egui::Ui, theme: Theme, app: &App, title: &str, game: Game) {
     const LIGHT: f32 = 24.0;
+    let color = widgets::game_color(theme, game);
     if !platform::HAS_MOVE_MODE {
-        widgets::section(ui, theme, title);
+        widgets::section(ui, color, title);
         return;
     }
     let mode = match game {
         Game::Unity => Mode::Quest,
         Game::Retro => Mode::Move,
     };
-    let rect = widgets::section_marked(ui, theme, title, LIGHT);
+    let rect = widgets::section_marked(ui, color, title, LIGHT);
     let on = movemode::is_active(mode);
     widgets::paint_mode_light(ui, rect, mode.picture(), on);
     let state = if on { t!("move.state_on") } else { t!("move.state_off") };
@@ -505,6 +535,11 @@ fn draw_account_row(
     in_conflict: bool,
 ) -> Option<RowAction> {
     let id = ui.make_persistent_id(("row", &w.slot_key));
+    let is_main = app.main_character() == Some(w.slot_key.as_str());
+    // Not the main character: the others are invited from there.
+    let can_invite = w.game == Game::Unity
+        && platform::HAS_CLIPBOARD
+        && !is_main;
     let prior_hovered = ui
         .ctx()
         .read_response(id)
@@ -517,6 +552,7 @@ fn draw_account_row(
     let mut notices: Vec<(Kind, egui::Rect)> = Vec::new();
     let mut mount_rect: Option<egui::Rect> = None;
     let mut invite_rect: Option<egui::Rect> = None;
+    let mut star_rect: Option<egui::Rect> = None;
     // Where a name too long to show whole sits.
     let mut cut_name: Option<egui::Rect> = None;
 
@@ -546,10 +582,10 @@ fn draw_account_row(
                 ui.add_space(8.0);
                 // What the logo, the key or button and the right side take.
                 let action = match w.game {
-                    Game::Unity if platform::HAS_CLIPBOARD => {
+                    Game::Unity if can_invite => {
                         widgets::invite_width(ui, &t!("main.invite")) + 16.0
                     }
-                    Game::Retro if platform::HAS_MOUNT => widgets::NOTICE.x + 16.0,
+                    Game::Retro if platform::HAS_MOUNT => widgets::MOUNT.x + 16.0,
                     _ => 0.0,
                 };
                 let switches = if w.game == Game::Retro && platform::HAS_NOTIFICATIONS {
@@ -557,12 +593,17 @@ fn draw_account_row(
                 } else {
                     0.0
                 };
-                let room = ui.available_width() - LOGO_SLOT - action - switches - PILL_SLOT - 16.0;
+                let star = if is_main { STAR_SLOT } else { 0.0 };
+                let room =
+                    ui.available_width() - LOGO_SLOT - star - action - switches - PILL_SLOT - 16.0;
                 let ink = theme::text_primary(theme);
                 let (rect, cut) = draw_name(ui, &w.slot_key, 15.0, ink, room);
                 cut_name = cut.then_some(rect);
                 draw_game_logo(ui, theme, app, w.game);
-                if w.game == Game::Unity && platform::HAS_CLIPBOARD {
+                if is_main {
+                    star_rect = Some(draw_star(ui));
+                }
+                if can_invite {
                     ui.add_space(8.0);
                     let width = widgets::invite_width(ui, &t!("main.invite"));
                     let size = Vec2::new(width, widgets::NOTICE.y);
@@ -570,7 +611,7 @@ fn draw_account_row(
                 }
                 if w.game == Game::Retro && platform::HAS_MOUNT {
                     ui.add_space(8.0);
-                    mount_rect = Some(ui.allocate_exact_size(widgets::NOTICE, Sense::hover()).0);
+                    mount_rect = Some(ui.allocate_exact_size(widgets::MOUNT, Sense::hover()).0);
                 }
                 ui.with_layout(
                     egui::Layout::right_to_left(egui::Align::Center),
@@ -629,7 +670,8 @@ fn draw_account_row(
         let for_all = prefs.is_on(kind);
         let on = prefs.is_on_for(kind, &w.slot_key);
         let hovered = row_resp.hovered() && ui.rect_contains_pointer(rect);
-        widgets::paint_notice(ui, theme, kind_picture(kind), rect, on, !for_all, hovered);
+        let lit = motion::toggle(ui.ctx(), id.with(kind as u8), on);
+        widgets::paint_notice(ui, theme, kind_picture(kind), rect, lit, !for_all, hovered);
         if hovered {
             hovered_notice = Some((kind, on, !for_all));
         }
@@ -637,7 +679,8 @@ fn draw_account_row(
     // Painted before any early return, so that it never vanishes while the
     // pointer is over a neighbour.
     let mount_hovered = mount_rect.is_some_and(|rect| {
-        let hovered = row_resp.hovered() && ui.rect_contains_pointer(rect);
+        let reach = rect.expand(widgets::MOUNT_REACH);
+        let hovered = row_resp.hovered() && ui.rect_contains_pointer(reach);
         widgets::paint_key(ui, theme, "mount", rect, hovered);
         hovered
     });
@@ -649,12 +692,20 @@ fn draw_account_row(
     if cut_name.is_some_and(|rect| row_resp.hovered() && ui.rect_contains_pointer(rect)) {
         row_resp.clone().on_hover_text_at_pointer(&w.slot_key);
     }
+    if star_rect.is_some_and(|rect| row_resp.hovered() && ui.rect_contains_pointer(rect)) {
+        row_resp.clone().on_hover_text_at_pointer(t!("main_character.section"));
+    }
     if on_cross {
         row_resp.clone().on_hover_text_at_pointer(t!("main.close_one", name = w.slot_key.as_str()));
         return row_resp.clicked().then_some(RowAction::CloseClicked { hwnd: w.hwnd });
     }
     if invite_hovered {
-        row_resp.clone().on_hover_text_at_pointer(t!("main.invite_hint", name = w.slot_key.as_str()));
+        let name = w.slot_key.as_str();
+        let hint = match app.main_character().filter(|_| app.inviter().is_some()) {
+            Some(main) => t!("main.invite_hint_main", name = name, main = main),
+            None => t!("main.invite_hint", name = name),
+        };
+        row_resp.clone().on_hover_text_at_pointer(hint);
         return row_resp
             .clicked()
             .then(|| RowAction::InviteClicked { slot: w.slot_key.clone() });
@@ -796,6 +847,17 @@ fn draw_name(
     (rect, cut)
 }
 
+/// What `draw_star` takes.
+const STAR_SLOT: f32 = 32.0;
+
+/// Marks the main character, after its game's logo.
+fn draw_star(ui: &mut egui::Ui) -> egui::Rect {
+    ui.add_space(6.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+    widgets::paint_star(ui.painter(), rect.center() + Vec2::new(0.0, 0.5), 7.5);
+    rect
+}
+
 /// What `draw_game_logo` takes.
 const LOGO_SLOT: f32 = 40.0;
 
@@ -842,13 +904,16 @@ fn draw_shortcuts(
         let left = (width - CYCLE_WIDTH - GAP).max(0.0);
         ui.allocate_ui_with_layout(Vec2::new(left, 0.0), top_down, |ui| {
             ui.set_width(left);
-            widgets::section(ui, theme, &t!("main_character.section"));
+            // In the colour of the game the character plays.
+            let main = ordered.iter().find(|w| Some(w.slot_key.as_str()) == app.main_character());
+            let color = main.map_or(widgets::lavender(theme), |w| widgets::game_color(theme, w.game));
+            widgets::section(ui, color, &t!("main_character.section"));
             ui.add_space(6.0);
             draw_main_character(ui, theme, app, ordered, conflicts);
         });
         ui.allocate_ui_with_layout(Vec2::new(CYCLE_WIDTH, 0.0), top_down, |ui| {
             ui.set_width(CYCLE_WIDTH);
-            widgets::section(ui, theme, &t!("cycle.section"));
+            widgets::section(ui, widgets::lavender(theme), &t!("cycle.section"));
             ui.add_space(6.0);
             for (target, label) in [
                 (BindingTarget::CycleNext, t!("cycle.next")),
@@ -903,7 +968,7 @@ fn draw_main_character(
                     match chosen {
                         Some(w) => {
                             // Room for the logo and the shortcut after it.
-                            let room = ui.available_width() - LOGO_SLOT - PILL_SLOT - 8.0;
+                            let room = ui.available_width() - LOGO_SLOT - STAR_SLOT - PILL_SLOT - 8.0;
                             let ink = theme::text_primary(theme);
                             draw_name(ui, &w.slot_key, 16.0, ink, room);
                         }
@@ -915,6 +980,7 @@ fn draw_main_character(
                     }
                     if let Some(w) = chosen {
                         draw_game_logo(ui, theme, app, w.game);
+                        draw_star(ui);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         pill_rect = Some(binding_pill(ui, theme, binding, in_conflict).rect);
@@ -949,23 +1015,30 @@ fn draw_main_character(
             ui.set_min_width(220.0);
             for w in ordered {
                 let tex = app.head_name(w).and_then(|n| app.class_icon(n));
-                let clicked = ui
-                    .horizontal(|ui| {
-                        let (spot, _) =
-                            ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
-                        if let Some(tex) = tex {
-                            egui::Image::new(tex).paint_at(ui, spot);
-                        }
-                        let selected = chosen.is_some_and(|c| c.slot_key == w.slot_key);
-                        ui.add(egui::Button::selectable(selected, w.slot_key.as_str()))
-                            .clicked()
-                    })
-                    .inner;
+                let selected = chosen.is_some_and(|c| c.slot_key == w.slot_key);
+                let row = ui.horizontal(|ui| {
+                    let (spot, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+                    if let Some(tex) = tex {
+                        egui::Image::new(tex).paint_at(ui, spot);
+                    }
+                    ui.add_space(4.0);
+                    let ink = if selected { theme::text_primary(theme) } else { theme::text_secondary(theme) };
+                    ui.label(egui::RichText::new(w.slot_key.as_str()).size(14.5).color(ink));
+                });
+                let id = ui.make_persistent_id(("main_row", w.slot_key.as_str()));
+                let clicked = widgets::menu_row(ui, theme, row.response.rect, id).clicked();
                 if clicked {
                     picked = Some(Some(w.slot_key.clone()));
                 }
             }
-            if ui.button(t!("main_character.clear")).clicked() {
+            ui.separator();
+            let row = ui.horizontal(|ui| {
+                ui.add_space(4.0);
+                let ink = theme::text_secondary(theme);
+                ui.label(egui::RichText::new(t!("main_character.clear")).size(14.5).color(ink));
+            });
+            let id = ui.make_persistent_id("main_row_none");
+            if widgets::menu_row(ui, theme, row.response.rect, id).clicked() {
                 picked = Some(None);
             }
         });
@@ -990,7 +1063,7 @@ fn draw_cycle_row(
         .map(|r| r.hovered())
         .unwrap_or(false);
     let avail_width = ui.available_width();
-    let mut pill_rect: Option<egui::Rect> = None;
+    let mut clicked = false;
 
     let behind = ui.painter().add(egui::Shape::Noop);
     let frame_resp = Frame::new()
@@ -1013,7 +1086,7 @@ fn draw_cycle_row(
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
                         let r = binding_pill(ui, theme, binding, in_conflict);
-                        pill_rect = Some(r.rect);
+                        clicked = r.clicked();
                     },
                 );
             });
@@ -1023,15 +1096,10 @@ fn draw_cycle_row(
     let pane = widgets::glass(theme, frame_resp.response.rect, 14.0, tint, prior_hovered);
     ui.painter().set(behind, egui::Shape::Vec(pane));
 
-    let row_resp = ui.interact(frame_resp.response.rect, id, Sense::click());
-    if !row_resp.clicked() {
-        return false;
-    }
-    row_resp
-        .interact_pointer_pos()
-        .zip(pill_rect)
-        .map(|(p, r)| r.contains(p))
-        .unwrap_or(false)
+    // Only the shortcut takes clicks: sensing them here would cover it, and
+    // take its cursor and its light.
+    ui.interact(frame_resp.response.rect, id, Sense::hover());
+    clicked
 }
 
 fn draw_drag_handle(ui: &mut egui::Ui, theme: Theme) {
@@ -1066,14 +1134,14 @@ pub(super) fn binding_pill(
     };
     let has_binding = binding.is_some();
 
-    let font = egui::FontId::monospace(14.0);
+    let font = egui::FontId::monospace(12.6);
     let inner = ui.ctx().fonts_mut(|f| {
         f.layout_no_wrap(label.clone(), font.clone(), Color32::WHITE)
             .size()
     });
-    let pad = Vec2::new(9.0, 5.0);
+    let pad = Vec2::new(8.0, 4.5);
     let pill_size = Vec2::new(inner.x + pad.x * 2.0, inner.y + pad.y * 2.0)
-        .max(Vec2::new(52.0, 24.0));
+        .max(Vec2::new(47.0, 22.0));
 
     let (rect, response) = ui.allocate_exact_size(pill_size, Sense::click());
 
@@ -1089,9 +1157,9 @@ pub(super) fn binding_pill(
         pill_colors(theme, has_binding, response.hovered())
     };
     ui.painter()
-        .add(widgets::gradient(rect, 8.0, mix(bg, Color32::WHITE, 0.10), bg));
+        .add(widgets::gradient(rect, 7.0, mix(bg, Color32::WHITE, 0.10), bg));
     ui.painter()
-        .rect_stroke(rect, 8.0, Stroke::new(widgets::RIM, border), StrokeKind::Inside);
+        .rect_stroke(rect, 7.0, Stroke::new(2.5, border), StrokeKind::Inside);
     ui.painter()
         .text(rect.center(), egui::Align2::CENTER_CENTER, &label, font, txt);
 

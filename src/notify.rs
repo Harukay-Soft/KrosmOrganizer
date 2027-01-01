@@ -162,6 +162,14 @@ pub struct Prefs {
     pub auto_accept: bool,
     /// After an accept, goes back to the character who asked.
     pub return_to_sender: bool,
+    /// Shows a banner over the client a fight has just brought forward.
+    pub turn_banner: bool,
+    /// Plays a chime then, with the banner or without.
+    pub turn_sound: bool,
+    /// In percent of the sound as it was made.
+    pub turn_volume: u8,
+    /// The chime is the player's own file, kept beside the settings.
+    pub turn_own_sound: bool,
 }
 
 impl Default for Prefs {
@@ -172,11 +180,20 @@ impl Default for Prefs {
             remove_notification: true,
             auto_accept: false,
             return_to_sender: false,
+            turn_banner: true,
+            turn_sound: true,
+            turn_volume: 30,
+            turn_own_sound: false,
         }
     }
 }
 
 impl Prefs {
+    /// The volume of the turn's sound, None without one.
+    pub fn turn_chime(&self) -> Option<u8> {
+        self.turn_sound.then_some(self.turn_volume)
+    }
+
     pub fn is_on(&self, kind: Kind) -> bool {
         !self.disabled.contains(&kind)
     }
@@ -268,6 +285,9 @@ pub trait System {
     fn accept(&mut self, window: WindowId, id: u32, body: &str) -> bool;
     /// Once the game has brought `recipient` forward, goes back to `sender`.
     fn return_to(&mut self, sender: WindowId, recipient: WindowId);
+    /// Tells the player that the character of `window`, now in front, is to
+    /// play.
+    fn announce_turn(&mut self, window: WindowId, banner: bool, sound: Option<u8>);
 }
 
 /// The single window among `accounts` whose character is `name`.
@@ -344,7 +364,12 @@ pub fn handle(
         return report(kind, Outcome::TurnedOff);
     }
     match account {
-        Some(&(_, window)) if system.focus(window) => report(kind, Outcome::Focused),
+        Some(&(_, window)) if system.focus(window) => {
+            if kind == Kind::Combat && (prefs.turn_banner || prefs.turn_sound) {
+                system.announce_turn(window, prefs.turn_banner, prefs.turn_chime());
+            }
+            report(kind, Outcome::Focused)
+        }
         Some(_) => report(kind, Outcome::FocusRefused),
         None => report(kind, Outcome::NoWindow),
     }
@@ -476,6 +501,7 @@ mod tests {
         focused: Vec<WindowId>,
         accepted: Vec<WindowId>,
         returned: Vec<(WindowId, WindowId)>,
+        announced: Vec<(WindowId, bool, Option<u8>)>,
         refuse_focus: bool,
         refuse_accept: bool,
     }
@@ -493,6 +519,9 @@ mod tests {
         }
         fn return_to(&mut self, sender: WindowId, recipient: WindowId) {
             self.returned.push((sender, recipient));
+        }
+        fn announce_turn(&mut self, window: WindowId, banner: bool, sound: Option<u8>) {
+            self.announced.push((window, banner, sound));
         }
     }
 
@@ -665,6 +694,25 @@ mod tests {
         let mut fake = Fake { refuse_focus: true, ..Fake::default() };
         let report = handle(&Prefs::default(), &toast("Beta - x", TRADE), &accounts(), &mut fake);
         assert_eq!(report.map(|r| r.outcome), Some(Outcome::FocusRefused));
+    }
+
+    #[test]
+    fn a_turn_is_announced_once_its_window_is_in_front() {
+        let t = toast("Beta - x", "C'est à Beta de jouer");
+        assert_eq!(run(&Prefs::default(), &t).1.announced, [(w(2), true, Some(30))]);
+        let silent = Prefs { turn_sound: false, ..Prefs::default() };
+        assert_eq!(run(&silent, &t).1.announced, [(w(2), true, None)]);
+        // Neither for another kind, nor when unwanted, nor for a window that
+        // stayed behind.
+        assert!(run(&Prefs::default(), &toast("Beta - x", TRADE)).1.announced.is_empty());
+        let unwanted = Prefs { turn_banner: false, turn_sound: false, ..Prefs::default() };
+        assert!(run(&unwanted, &t).1.announced.is_empty());
+        let mut off = Prefs::default();
+        off.set(Kind::Combat, false);
+        assert!(run(&off, &t).1.announced.is_empty());
+        let mut fake = Fake { refuse_focus: true, ..Fake::default() };
+        handle(&Prefs::default(), &t, &accounts(), &mut fake);
+        assert!(fake.announced.is_empty());
     }
 
     #[test]

@@ -8,7 +8,7 @@ use crate::i18n::Lang;
 use crate::notify;
 use crate::overlay;
 use crate::theme::Theme;
-use crate::triggers::{BindingTarget, Modifier, Trigger};
+use crate::triggers::{BindingTarget, Trigger};
 
 const CURRENT_VERSION: u32 = 1;
 
@@ -29,13 +29,6 @@ pub struct StoredConfig {
     /// existing users keep shortcuts that work from any application.
     #[serde(default)]
     pub shortcuts_only_in_dofus: bool,
-    /// An account's shortcut with `close_modifier` held closes its client.
-    /// Off when missing: the modifier used to be ignored, and a shortcut
-    /// pressed with it brought the account forward.
-    #[serde(default)]
-    pub close_shortcut: bool,
-    #[serde(default)]
-    pub close_modifier: Modifier,
     /// "–" and "Activer" minimize to the taskbar instead of hiding in the
     /// system tray.
     #[serde(default)]
@@ -77,6 +70,10 @@ pub struct StoredConfig {
     /// existing users see it once too.
     #[serde(default)]
     pub welcome_seen: bool,
+    /// Version whose "What's new?" card (`crate::ui::news`) has been closed.
+    /// Missing in older JSONs: their users have just updated.
+    #[serde(default)]
+    pub news_seen: String,
     /// The offer to hide in the notification area, made at the first
     /// activation, has been answered.
     #[serde(default)]
@@ -99,6 +96,10 @@ pub struct StoredConfig {
     /// Head chosen for each Dofus Rétro character, by name (`iop_m`).
     #[serde(default)]
     pub retro_icons: BTreeMap<String, String>,
+    /// The colour the player gave to a character in the overlay
+    /// (`tint::Chosen`), by name.
+    #[serde(default)]
+    pub overlay_colors: BTreeMap<String, String>,
     /// Where the Dofus Rétro client was last seen, to show its logo while it
     /// is closed.
     #[serde(default)]
@@ -123,6 +124,9 @@ pub struct StoredConfig {
     /// Where the Dofus 3 client was last seen, like `retro_exe`.
     #[serde(default)]
     pub unity_exe: Option<String>,
+    /// The interface changes at once, without transitions.
+    #[serde(default)]
+    pub no_animations: bool,
     /// Size of the main window and settings, in percent. The overlay has its
     /// own size.
     #[serde(default = "default_ui_scale")]
@@ -138,9 +142,21 @@ pub struct StoredConfig {
 }
 
 pub const UI_SCALE_MIN: u32 = 50;
-pub const UI_SCALE_MAX: u32 = 150;
+pub const UI_SCALE_MAX: u32 = 175;
 pub const UI_SCALE_STEP: u32 = 25;
 const UI_SCALE_DEFAULT: u32 = 125;
+
+/// What egui enlarges the interface by: a tenth less than the kept scale
+/// says, which was found too large. The kept values stay those of earlier
+/// versions.
+pub fn zoom(percent: u32) -> f32 {
+    percent as f32 * 0.9 / 100.0
+}
+
+/// The scale as the interface words it: its usual size reads 100 %.
+pub fn shown_scale(percent: u32) -> u32 {
+    percent * 100 / UI_SCALE_DEFAULT
+}
 
 fn default_ui_scale() -> u32 {
     UI_SCALE_DEFAULT
@@ -231,11 +247,11 @@ mod tests {
 
     #[test]
     fn the_scale_stays_on_its_steps() {
-        for (given, kept) in [(0, 50), (50, 50), (60, 50), (63, 75), (125, 125), (400, 150)] {
+        for (given, kept) in [(0, 50), (50, 50), (60, 50), (63, 75), (125, 125), (400, 175)] {
             assert_eq!(valid_ui_scale(given), kept, "{given}");
         }
     }
-    use crate::triggers::{BindingTarget, Modifier, MouseBtn, Trigger, WheelDir};
+    use crate::triggers::{BindingTarget, MouseBtn, Trigger, WheelDir};
     use tempfile::tempdir;
 
     fn sample_config() -> StoredConfig {
@@ -251,8 +267,6 @@ mod tests {
             theme: Theme::Dark,
             title_regex: None,
             shortcuts_only_in_dofus: true,
-            close_shortcut: true,
-            close_modifier: Modifier::Shift,
             minimize_to_taskbar: true,
             hide_to_tray: false,
             always_on_top: false,
@@ -265,6 +279,7 @@ mod tests {
             overlay_pos: Some((-900, 12)),
             update_check: Some(true),
             welcome_seen: true,
+            news_seen: "1.2.0".into(),
             tray_prompt_seen: true,
             indicator_pos: Some((1900, 1000)),
             indicator_scale: 130,
@@ -276,6 +291,7 @@ mod tests {
             activate_on_launch: true,
             shorten_titles: false,
             retro_icons: BTreeMap::from([("Dowoop".into(), "iop_f".into())]),
+            overlay_colors: BTreeMap::from([("Dowoop".into(), "blue".into())]),
             retro_exe: None,
             maximize_retro: true,
             move_overlay: false,
@@ -285,6 +301,7 @@ mod tests {
             quest_key: Some(Trigger::Key(0x75)),
             unity_exe: None,
             ui_scale: 75,
+            no_animations: true,
             main_character: Some("Dowoop".into()),
             main_key: Some(Trigger::Key(0x74)),
             overlay_key: None,
@@ -338,8 +355,7 @@ mod tests {
         // Every 1.4.0 value is written back as is; the keys added since are
         // added with their defaults.
         let obj = saved.as_object_mut().unwrap();
-        assert_eq!(obj.remove("close_shortcut"), Some(serde_json::json!(false)));
-        assert_eq!(obj.remove("close_modifier"), Some(serde_json::json!("Ctrl")));
+        assert_eq!(obj.remove("no_animations"), Some(serde_json::json!(false)));
         assert_eq!(obj.remove("overlay_enabled"), Some(serde_json::json!(true)));
         assert_eq!(obj.remove("overlay_layout"), Some(serde_json::json!("Horizontal")));
         assert_eq!(obj.remove("overlay_display"), Some(serde_json::json!("ClassHead")));
@@ -348,6 +364,7 @@ mod tests {
         assert_eq!(obj.remove("overlay_pos"), Some(serde_json::Value::Null));
         assert_eq!(obj.remove("update_check"), Some(serde_json::Value::Null));
         assert_eq!(obj.remove("welcome_seen"), Some(serde_json::json!(false)));
+        assert_eq!(obj.remove("news_seen"), Some(serde_json::json!("")));
         assert_eq!(obj.remove("tray_prompt_seen"), Some(serde_json::json!(false)));
         assert_eq!(obj.remove("indicator_pos"), Some(serde_json::Value::Null));
         assert_eq!(obj.remove("indicator_scale"), Some(serde_json::json!(100)));
@@ -358,6 +375,7 @@ mod tests {
         assert_eq!(obj.remove("activate_on_launch"), Some(serde_json::json!(false)));
         assert_eq!(obj.remove("shorten_titles"), Some(serde_json::json!(true)));
         assert_eq!(obj.remove("retro_icons"), Some(serde_json::json!({})));
+        assert_eq!(obj.remove("overlay_colors"), Some(serde_json::json!({})));
         assert_eq!(obj.remove("retro_exe"), Some(serde_json::Value::Null));
         assert_eq!(obj.remove("maximize_retro"), Some(serde_json::json!(true)));
         assert_eq!(obj.remove("move_overlay"), Some(serde_json::json!(true)));
@@ -383,8 +401,7 @@ mod tests {
         let obj = json.as_object_mut().unwrap();
         for key in [
             "shortcuts_only_in_dofus",
-            "close_shortcut",
-            "close_modifier",
+            "no_animations",
             "minimize_to_taskbar",
             "hide_to_tray",
             "always_on_top",
@@ -393,6 +410,7 @@ mod tests {
             "activate_on_launch",
             "shorten_titles",
             "retro_icons",
+            "overlay_colors",
             "retro_exe",
             "maximize_retro",
             "move_overlay",
@@ -412,6 +430,7 @@ mod tests {
             "overlay_pos",
             "update_check",
             "welcome_seen",
+            "news_seen",
             "tray_prompt_seen",
             "indicator_pos",
             "indicator_scale",
@@ -422,8 +441,7 @@ mod tests {
         std::fs::write(&path, json.to_string()).unwrap();
         let cfg = load(&path).expect("old config loads");
         assert!(!cfg.shortcuts_only_in_dofus);
-        assert!(!cfg.close_shortcut, "closing from a shortcut is opt-in");
-        assert_eq!(cfg.close_modifier, Modifier::Ctrl);
+        assert!(!cfg.no_animations, "animations are on by default");
         assert!(!cfg.minimize_to_taskbar);
         assert!(cfg.always_on_top);
         assert_eq!(cfg.window_pos, None);
@@ -435,6 +453,7 @@ mod tests {
         assert_eq!(cfg.overlay_pos, None);
         assert_eq!(cfg.update_check, None, "never asked yet");
         assert!(!cfg.welcome_seen, "shown once");
+        assert_eq!(cfg.news_seen, "", "shown after the update");
         assert!(!cfg.autofocus.auto_accept, "auto-accept is opt-in");
     }
 
@@ -451,8 +470,7 @@ mod tests {
         assert_eq!(loaded.lang, cfg.lang);
         assert_eq!(loaded.theme, cfg.theme);
         assert_eq!(loaded.shortcuts_only_in_dofus, cfg.shortcuts_only_in_dofus);
-        assert_eq!(loaded.close_shortcut, cfg.close_shortcut);
-        assert_eq!(loaded.close_modifier, cfg.close_modifier);
+        assert_eq!(loaded.no_animations, cfg.no_animations);
         assert_eq!(loaded.minimize_to_taskbar, cfg.minimize_to_taskbar);
         assert_eq!(loaded.always_on_top, cfg.always_on_top);
         assert_eq!(loaded.window_pos, cfg.window_pos);

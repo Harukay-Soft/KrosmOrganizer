@@ -5,7 +5,9 @@
 # KrosmOrganizer
 
 **L'Organizer pensé pour tous.**<br>
-Le multicompte Dofus 3 et Dofus Rétro, dans une seule fenêtre.
+Le multicompte Dofus 3 et Dofus Rétro, dans une seule fenêtre. 
+
+⚠️ **KrosmOrganizer ne demande aucun mot de passe, ne collecte aucune donnée, n'injecte et ne modifie rien dans les jeux, et son code est ouvert à tous. L'outil se contente de gérer les fenêtres Windows et de lire les notifications système** ⚠️
 
 [**⬇ Télécharger**](https://github.com/Harukay-Soft/KrosmOrganizer/releases/latest) · Windows 10 et 11 · Gratuit et open source
 
@@ -15,7 +17,7 @@ Le multicompte Dofus 3 et Dofus Rétro, dans une seule fenêtre.
 
 ## Ce qui le distingue
 
-<img src="visuels/fonctions.png" width="100%" alt="Dofus 3 et Dofus Rétro en même temps ; autofocus Rétro ; overlay ; mode quêtes (Dofus 3) et mode déplacement (Rétro) : un clic passe à la fenêtre suivante ; monture en un bouton sur Rétro">
+<img src="visuels/fonctions.png" width="100%" alt="Dofus 3 et Dofus Rétro dans une seule fenêtre ; autofocus Rétro ; message et son quand c'est à ton tour sur Rétro ; overlay cliquable par-dessus le jeu ; modes quêtes et déplacement : tu cliques, la fenêtre suivante arrive ; monture Rétro : un clic, un seul personnage">
 
 L'autofocus réagit au combat, au message privé, au groupe, à l'échange, au craft, au défi et au percepteur, réglable personnage par personnage. L'overlay est cliquable et redimensionnable : un bouton rouvre l'application, un autre ferme tous les personnages après confirmation. Une même touche peut servir aux deux modes : seul le jeu au premier plan réagit.
 
@@ -25,7 +27,7 @@ L'autofocus réagit au combat, au message privé, au groupe, à l'échange, au c
 - Personnage principal rappelé d'une seule touche
 - Ordre par glisser-déposer, reporté dans la barre des tâches
 - Acceptation automatique des invitations et échanges **entre tes propres personnages** (Rétro, désactivée par défaut)
-- « Inviter » sur Dofus 3 : copie `/invite Pseudo`, à coller dans le chat
+- « Inviter » sur Dofus 3 : copie `/invite Pseudo` et passe sur ton perso principal, il ne reste qu'à coller dans le chat
 - Fermeture d'un compte, ou de tous en un bouton
 - Réglages sauvegardables et importables, lancement avec Windows
 - Trois thèmes, en français, anglais et espagnol
@@ -36,13 +38,13 @@ L'autofocus réagit au combat, au message privé, au groupe, à l'échange, au c
 
 ## Vie privée
 
-<img src="visuels/vie-privee.png" width="100%" alt="Aucun compte, aucune publicité, aucune collecte ; notifications lues seulement pour l'autofocus et l'acceptation, rien d'enregistré ; réglages conservés sur ton PC ; seule connexion réseau : la vérification des mises à jour, si tu l'acceptes">
+<img src="visuels/vie-privee.png" width="100%" alt="Ni compte, ni mot de passe, ni publicité, ni statistiques ; notifications Windows lues pour l'autofocus, les demandes et l'annonce de ton tour, rien d'enregistré ; réglages conservés sur ton PC ; internet seulement pour les mises à jour, si tu l'acceptes">
 
 ## Installation
 
 1. Télécharge `KrosmOrganizer.exe` depuis la [dernière version](https://github.com/Harukay-Soft/KrosmOrganizer/releases/latest) et lance-le.
 2. Si Windows affiche « Windows a protégé votre ordinateur » : **Informations complémentaires**, puis **Exécuter quand même** (l'application n'est pas signée).
-3. Clique sur **Activé**.
+3. Donne une touche à chaque personnage : **Activé** est déjà allumé.
 
 Pour l'autofocus sur Dofus Rétro :
 

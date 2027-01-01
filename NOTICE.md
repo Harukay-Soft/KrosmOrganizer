@@ -63,6 +63,8 @@ resources/fonts/LilitaOne-OFL.txt.
 
 Les images des notifications et des paramètres (resources/glyphs/) sont des dessins originaux pour
 KrosmOrganizer, produits par resources/glyphs/draw.js.
+L’annonce « C’est à votre tour ! » et son carillon (resources/turn/) sont aussi des créations originales,
+produites par resources/turn/draw.py.
 
 ## Polices embarquées par egui
 

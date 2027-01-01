@@ -1341,7 +1341,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "krosmorganizer"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "arc-swap",
  "directories",
@@ -1354,6 +1354,7 @@ dependencies = [
  "image",
  "raw-window-handle",
  "regex",
+ "resvg",
  "roxmltree",
  "rust-i18n",
  "serde",

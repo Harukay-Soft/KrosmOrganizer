@@ -1,13 +1,16 @@
 //! Position of the main window across launches, in physical screen pixels.
 
-use windows::Win32::Foundation::RECT;
+use std::sync::Mutex;
+
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     MONITOR_DEFAULTTONULL,
 };
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, IsIconic, IsWindowVisible, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE,
-    SWP_NOZORDER,
+    GetClientRect, GetWindowRect, IsIconic, IsWindowVisible, PostMessageW, SetWindowPos,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_APP,
 };
 
 use crate::platform::MainWindow;
@@ -83,25 +86,88 @@ pub fn work_width(hwnd: MainWindow) -> Option<i32> {
     Some(work.right - work.left)
 }
 
-/// Moves `hwnd` so that `width` by `height` pixels from its top left corner
-/// stay on screen.
-pub fn keep_on_screen(hwnd: MainWindow, width: i32, height: i32) {
-    let Some(work) = work_area(hwnd) else { return };
-    let Some((x, y)) = position(hwnd) else { return };
-    let fitted_x = x.min(work.right - width).max(work.left);
-    let fitted_y = y.min(work.bottom - height).max(work.top);
-    if (fitted_x, fitted_y) != (x, y) {
-        let _ = unsafe {
-            SetWindowPos(
-                hwnd.hwnd(),
-                None,
-                fitted_x,
-                fitted_y,
-                0,
-                0,
-                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-            )
-        };
+/// A size asked for, and where the window goes with it.
+struct Asked {
+    size: (i32, i32),
+    /// Where the user left the window: it moves away to stay on screen when it
+    /// grows, and comes back.
+    home: Option<(i32, i32)>,
+    /// Where it was last put. Elsewhere since, the user has moved it.
+    placed: Option<(i32, i32)>,
+}
+
+static ASKED: Mutex<Asked> = Mutex::new(Asked { size: (0, 0), home: None, placed: None });
+
+/// Posted to the window for `resize`.
+const WM_RESIZE: u32 = WM_APP + 0x4B;
+const SUBCLASS_ID: usize = 0x4B52;
+
+/// Lets `resize` work on `hwnd`.
+pub(super) fn watch(hwnd: HWND) {
+    let _ = unsafe { SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0) };
+}
+
+/// Gives the inside of `hwnd` that size, moving it with the same call to keep
+/// it on screen. Once the frame being drawn is shown: resized under it, the
+/// window would show it shifted.
+pub fn resize(hwnd: MainWindow, width: i32, height: i32) {
+    ASKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).size = (width, height);
+    let _ = unsafe { PostMessageW(Some(hwnd.hwnd()), WM_RESIZE, WPARAM(0), LPARAM(0)) };
+}
+
+unsafe extern "system" fn subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    if msg == WM_RESIZE {
+        apply(hwnd);
+        return LRESULT(0);
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+fn apply(hwnd: HWND) {
+    let window = MainWindow(hwnd.0 as isize);
+    let (Some(work), Some(pos)) = (work_area(window), position(window)) else {
+        // Hidden or minimized: the size alone.
+        return set(hwnd, None);
+    };
+    let (x, y) = {
+        let mut asked = ASKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if asked.placed != Some(pos) {
+            asked.home = Some(pos);
+        }
+        let (x, y) = asked.home.unwrap_or(pos);
+        let (width, height) = asked.size;
+        let to = (x.min(work.right - width).max(work.left), y.min(work.bottom - height).max(work.top));
+        asked.placed = Some(to);
+        to
+    };
+    set(hwnd, Some((x, y)));
+}
+
+/// The lock is not held here: these calls send messages to the window.
+fn set(hwnd: HWND, pos: Option<(i32, i32)>) {
+    let (width, height) = ASKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).size;
+    let (mut outer, mut inner) = (RECT::default(), RECT::default());
+    unsafe {
+        // What the frame takes, if any.
+        if GetWindowRect(hwnd, &mut outer).is_err() || GetClientRect(hwnd, &mut inner).is_err() {
+            return;
+        }
+        let more = |outer: i32, inner: i32| if inner > 0 { outer - inner } else { 0 };
+        let width = width + more(outer.right - outer.left, inner.right);
+        let height = height + more(outer.bottom - outer.top, inner.bottom);
+        let mut flags = SWP_NOZORDER | SWP_NOACTIVATE;
+        if pos.is_none() {
+            flags |= SWP_NOMOVE;
+        }
+        let (x, y) = pos.unwrap_or_default();
+        let _ = SetWindowPos(hwnd, None, x, y, width, height, flags);
     }
 }
 

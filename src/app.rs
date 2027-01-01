@@ -20,7 +20,7 @@ use crate::overlay::{self, Display, Layout};
 use crate::platform::{self, single_instance, MainWindow, WindowId};
 use crate::theme::{self, Theme};
 use crate::tray::{self, TrayController, TrayEvent};
-use crate::triggers::{BindingTarget, Modifier, SlotKey, Trigger};
+use crate::triggers::{BindingTarget, SlotKey, Trigger};
 use crate::ui;
 use crate::update::{self, Release};
 
@@ -34,9 +34,14 @@ pub enum Toast {
     CopyFailed,
     Exported,
     FileFailed,
+    SoundFailed,
     Imported,
     Reset,
     MountSent,
+    Refreshed,
+    UpToDate,
+    UpdateFound(update::Version),
+    CheckFailed,
 }
 
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
@@ -160,13 +165,18 @@ pub fn class_label(head: &str) -> String {
 /// Class head for the overlay, which shows it up to 96 points: kept at its
 /// full 128 px, with mipmaps for the small sizes. Decoded the first time a
 /// client of that class shows in the overlay.
-fn decode_overlay_icon(ctx: &egui::Context, name: &str) -> Option<egui::TextureHandle> {
+/// With its hues, for the colour behind it.
+fn decode_overlay_icon(ctx: &egui::Context, name: &str) -> Option<(egui::TextureHandle, Vec<f32>)> {
     let (_, bytes) = crate::assets::class_pngs().find(|(n, _)| *n == name)?;
     let rgba = image::load_from_memory(bytes).ok()?.to_rgba8();
     let (w, h) = (rgba.width() as usize, rgba.height() as usize);
     let color_image = egui::ColorImage::from_rgba_unmultiplied([w, h], rgba.as_raw());
-    Some(ctx.load_texture(format!("overlay-class-{name}"), color_image, ui::widgets::SMOOTH))
+    let texture = ctx.load_texture(format!("overlay-class-{name}"), color_image, ui::widgets::SMOOTH);
+    Some((texture, crate::tint::hues(rgba.as_raw())))
 }
+
+/// The window is never shorter.
+const MIN_HEIGHT: f32 = 280.0;
 
 /// Where the update stands, for its button.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -197,6 +207,8 @@ pub struct App {
     cycle_current: Option<SlotKey>,
     last_synced_state: SyncSnapshot,
     last_synced_height: f32,
+    /// The button asked for the check under way: its answer is announced.
+    update_to_say: bool,
     config_path: Option<PathBuf>,
     last_dirty_at: Option<Instant>,
     is_active: bool,
@@ -214,9 +226,10 @@ pub struct App {
     show_settings: bool,
     settings_tab: ui::settings::Tab,
     shortcuts_only_in_dofus: bool,
-    close_shortcut: bool,
-    /// One of `platform::CLOSE_MODIFIERS`.
-    close_modifier: Modifier,
+    /// The interface changes without transitions (`ui::motion`).
+    no_animations: bool,
+    /// Stops each mode once its game is closed.
+    mode_watch: [movemode::GameWatch; 2],
     minimize_to_taskbar: bool,
     always_on_top: bool,
     main_window: Option<MainWindow>,
@@ -259,12 +272,15 @@ pub struct App {
     overlay_registered: bool,
     /// Visibility last sent to the bar.
     overlay_shown: bool,
+    /// Since when the bar has been fading out, before its window goes.
+    overlay_leaving: Option<Instant>,
     /// What the slots were last built from: every known character, then
-    /// the running ones in order. Rebuilt only when it changes.
-    overlay_slots_from: (Vec<SlotKey>, Vec<OverlaySlotSource>),
+    /// the running ones in order, then the main one. Rebuilt only when it
+    /// changes.
+    overlay_slots_from: (Vec<SlotKey>, Vec<OverlaySlotSource>, Option<SlotKey>),
     /// Full-size class heads, decoded on first use (`decode_overlay_icon`).
     /// egui renderer only: a native one draws `assets::CLASS_PNGS` itself.
-    overlay_icons: HashMap<&'static str, egui::TextureHandle>,
+    overlay_icons: HashMap<&'static str, (egui::TextureHandle, Vec<f32>)>,
     /// Startup check for a newer release, never on without the user's yes.
     update_check: bool,
     /// The one-time question about `update_check` is on screen: the config
@@ -272,6 +288,8 @@ pub struct App {
     update_prompt: bool,
     /// False while the first-launch card (`ui::welcome`) is on screen.
     welcome_seen: bool,
+    /// False while the "What's new?" card (`ui::news`) is to be read.
+    news_seen: bool,
     tray_prompt_seen: bool,
     /// The offer to hide in the notification area is on screen.
     tray_prompt: bool,
@@ -303,6 +321,7 @@ pub struct App {
     shorten_titles: bool,
     /// Head chosen for each Dofus Rétro character, by name.
     retro_icons: BTreeMap<String, String>,
+    overlay_colors: BTreeMap<String, String>,
     /// Indicator and delay of each mode, in `Mode::ALL` order.
     mode_overlay: [bool; 2],
     mode_delay_ms: [u32; 2],
@@ -339,8 +358,7 @@ struct Settings {
     cycle_order: Vec<SlotKey>,
     title_regex: Option<String>,
     shortcuts_only_in_dofus: bool,
-    close_shortcut: bool,
-    close_modifier: Modifier,
+    no_animations: bool,
     minimize_to_taskbar: bool,
     always_on_top: bool,
     window_pos: Option<(i32, i32)>,
@@ -360,6 +378,7 @@ struct Settings {
     ui_scale: u32,
     shorten_titles: bool,
     retro_icons: BTreeMap<String, String>,
+    overlay_colors: BTreeMap<String, String>,
     retro_exe: Option<String>,
     unity_exe: Option<String>,
     maximize_retro: bool,
@@ -372,15 +391,8 @@ struct Settings {
 impl Settings {
     fn from_stored(stored: Option<StoredConfig>) -> Self {
         let shortcuts_only_in_dofus = stored.as_ref().is_none_or(|c| c.shortcuts_only_in_dofus);
-        let close_shortcut = stored.as_ref().is_some_and(|c| c.close_shortcut);
-        // A config copied from the other system may name a modifier this one
-        // doesn't offer.
-        let close_modifier = stored
-            .as_ref()
-            .map(|c| c.close_modifier)
-            .filter(|m| platform::CLOSE_MODIFIERS.contains(m))
-            .unwrap_or(platform::CLOSE_MODIFIERS[0]);
-        let minimize_to_taskbar = !stored.as_ref().is_some_and(|c| c.hide_to_tray);
+        let no_animations = stored.as_ref().is_some_and(|c| c.no_animations);
+        let minimize_to_taskbar = stored.as_ref().is_some_and(|c| !c.hide_to_tray);
         let always_on_top = stored.as_ref().is_some_and(|c| c.always_on_top);
         let window_pos = stored.as_ref().and_then(|c| c.window_pos);
         let overlay_enabled = stored.as_ref().is_none_or(|c| c.overlay_enabled);
@@ -403,10 +415,11 @@ impl Settings {
             }
         });
         let autofocus = stored.as_ref().map(|c| c.autofocus.clone()).unwrap_or_default();
-        let activate_on_launch = stored.as_ref().is_some_and(|c| c.activate_on_launch);
+        let activate_on_launch = stored.as_ref().is_none_or(|c| c.activate_on_launch);
         let ui_scale = stored.as_ref().map_or(125, |c| config::valid_ui_scale(c.ui_scale));
         let shorten_titles = stored.as_ref().is_none_or(|c| c.shorten_titles);
         let retro_icons = stored.as_ref().map(|c| c.retro_icons.clone()).unwrap_or_default();
+        let overlay_colors = stored.as_ref().map(|c| c.overlay_colors.clone()).unwrap_or_default();
         let retro_exe = stored.as_ref().and_then(|c| c.retro_exe.clone());
         let maximize_retro = stored.as_ref().is_none_or(|c| c.maximize_retro);
         let mode_overlay =
@@ -447,12 +460,12 @@ impl Settings {
         if let Some(key) = quest_key {
             bindings.insert(BindingTarget::QuestMode, key);
         }
-        Self { theme, lang, bindings, cycle_order, title_regex, shortcuts_only_in_dofus, close_shortcut, close_modifier, minimize_to_taskbar, always_on_top, window_pos, overlay_enabled, overlay_layout, overlay_display, overlay_visibility, overlay_head, overlay_pos, update_prompt, update_check, welcome_seen, tray_prompt_seen, indicator, autofocus, activate_on_launch, ui_scale, shorten_titles, retro_icons, retro_exe, unity_exe, maximize_retro, mode_overlay, mode_delay_ms, main_character }
+        Self { theme, lang, bindings, cycle_order, title_regex, shortcuts_only_in_dofus, minimize_to_taskbar, always_on_top, window_pos, overlay_enabled, overlay_layout, overlay_display, overlay_visibility, overlay_head, overlay_pos, update_prompt, update_check, welcome_seen, tray_prompt_seen, indicator, autofocus, activate_on_launch, ui_scale, no_animations, shorten_titles, retro_icons, overlay_colors, retro_exe, unity_exe, maximize_retro, mode_overlay, mode_delay_ms, main_character }
     }
 }
 
 /// What an overlay slot is built from: account, window, class, head, shortcut.
-type OverlaySlotSource = (SlotKey, WindowId, Option<String>, Option<&'static str>, Option<Trigger>);
+type OverlaySlotSource = (SlotKey, WindowId, Game, Option<String>, Option<&'static str>, Option<Trigger>);
 
 #[derive(Default, PartialEq, Eq)]
 struct SyncSnapshot {
@@ -481,7 +494,10 @@ impl App {
         // Load persisted config if any (silently falls back to defaults).
         let config_path = config::default_path();
         let stored = config_path.as_ref().and_then(|p| config::load(p));
-        let Settings { theme, lang, bindings, cycle_order, title_regex, shortcuts_only_in_dofus, close_shortcut, close_modifier, minimize_to_taskbar, always_on_top, window_pos, overlay_enabled, overlay_layout, overlay_display, overlay_visibility, overlay_head, overlay_pos, update_prompt, update_check, welcome_seen, tray_prompt_seen, indicator, autofocus, activate_on_launch, ui_scale, shorten_titles, retro_icons, retro_exe, unity_exe, maximize_retro, mode_overlay, mode_delay_ms, main_character } = Settings::from_stored(stored);
+        let first_launch = stored.is_none();
+        // Nothing is new to someone who has just met the program.
+        let news_seen = stored.as_ref().is_none_or(|c| c.news_seen == ui::news::VERSION);
+        let Settings { theme, lang, bindings, cycle_order, title_regex, shortcuts_only_in_dofus, minimize_to_taskbar, always_on_top, window_pos, overlay_enabled, overlay_layout, overlay_display, overlay_visibility, overlay_head, overlay_pos, update_prompt, update_check, welcome_seen, tray_prompt_seen, indicator, autofocus, activate_on_launch, ui_scale, no_animations, shorten_titles, retro_icons, overlay_colors, retro_exe, unity_exe, maximize_retro, mode_overlay, mode_delay_ms, main_character } = Settings::from_stored(stored);
         cc.egui_ctx.add_plugin(ui::shadow::TextShadow);
         for mode in Mode::ALL {
             movemode::set_show_indicator(mode, mode_overlay[mode as usize]);
@@ -493,7 +509,7 @@ impl App {
         // Before the watcher starts: its first scan already applies it.
         platform::set_short_titles(shorten_titles);
         theme::install_fonts(&cc.egui_ctx);
-        cc.egui_ctx.set_zoom_factor(ui_scale as f32 / 100.0);
+        cc.egui_ctx.set_zoom_factor(config::zoom(ui_scale));
         if always_on_top {
             cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
                 egui::WindowLevel::AlwaysOnTop,
@@ -526,12 +542,11 @@ impl App {
 
         let notify = Arc::new(notify::Shared::default());
         notify.set_prefs(autofocus.clone());
+        let file = Self::turn_sound_file(config_path.as_ref());
+        crate::turn::set_own_sound(file.filter(|_| autofocus.turn_own_sound));
         platform::spawn_notifications(notify.clone(), windows.clone(), cc.egui_ctx.clone());
 
-        let hooks = crate::hooks::install(
-            shortcuts_only_in_dofus,
-            close_shortcut.then_some(close_modifier),
-        );
+        let hooks = crate::hooks::install(shortcuts_only_in_dofus);
 
         Self {
             theme,
@@ -547,10 +562,11 @@ impl App {
             cycle_current: None,
             last_synced_state: SyncSnapshot::default(),
             last_synced_height: 0.0,
+            update_to_say: false,
             config_path,
             // Asked once: the question counts as answered "no" from the
             // moment it shows, even if the user quits without a click.
-            last_dirty_at: update_prompt.then(Instant::now),
+            last_dirty_at: (first_launch || update_prompt).then(Instant::now),
             is_active: false,
             last_status_count: usize::MAX, // forces an initial set_status push
             hooks,
@@ -559,8 +575,7 @@ impl App {
             show_settings: false,
             settings_tab: ui::settings::Tab::Options,
             shortcuts_only_in_dofus,
-            close_shortcut,
-            close_modifier,
+            no_animations,
             minimize_to_taskbar,
             always_on_top,
             main_window,
@@ -583,11 +598,13 @@ impl App {
             overlay_gate: overlay::ShowGate::default(),
             overlay_registered: false,
             overlay_shown: false,
+            overlay_leaving: None,
             overlay_slots_from: Default::default(),
             overlay_icons: HashMap::new(),
-            update_check,
             update_prompt,
+            update_check,
             welcome_seen,
+            news_seen,
             tray_prompt_seen,
             tray_prompt: false,
             indicator,
@@ -606,15 +623,17 @@ impl App {
             activate_on_launch,
             shorten_titles,
             retro_icons,
+            overlay_colors,
             mode_overlay,
             mode_delay_ms,
+            mode_watch: Default::default(),
             main_character,
             launch_pending: activate_on_launch,
             taskbar_stale: false,
             taskbar_order: Vec::new(),
             toast: None,
             autostart: {
-                let on = platform::autostart();
+                let on = first_launch || platform::autostart();
                 // The program may have moved since the option was ticked.
                 if on {
                     platform::set_autostart(true);
@@ -764,34 +783,6 @@ impl App {
         }
     }
 
-    pub fn close_shortcut(&self) -> bool {
-        self.close_shortcut
-    }
-
-    pub fn set_close_shortcut(&mut self, on: bool) {
-        if self.close_shortcut != on {
-            self.close_shortcut = on;
-            self.push_close_modifier();
-        }
-    }
-
-    pub fn close_modifier(&self) -> Modifier {
-        self.close_modifier
-    }
-
-    pub fn set_close_modifier(&mut self, modifier: Modifier) {
-        if self.close_modifier != modifier {
-            self.close_modifier = modifier;
-            self.push_close_modifier();
-        }
-    }
-
-    fn push_close_modifier(&mut self) {
-        self.hooks
-            .set_close_modifier(self.close_shortcut.then_some(self.close_modifier));
-        self.mark_dirty();
-    }
-
     pub fn minimize_to_taskbar(&self) -> bool {
         self.minimize_to_taskbar
     }
@@ -840,14 +831,63 @@ impl App {
         }
     }
 
+    pub fn animations(&self) -> bool {
+        !self.no_animations
+    }
+
+    pub fn set_animations(&mut self, on: bool) {
+        if self.no_animations == on {
+            self.no_animations = !on;
+            self.mark_dirty();
+        }
+    }
+
     /// Applied right away, from a click in the settings card.
     pub fn set_autofocus(&mut self, prefs: notify::Prefs) {
         if self.autofocus != prefs {
             self.notify.set_prefs(prefs.clone());
             self.autofocus = prefs;
+            let file = Self::turn_sound_file(self.config_path.as_ref());
+            crate::turn::set_own_sound(file.filter(|_| self.autofocus.turn_own_sound));
             self.sync_foreground_lock();
             self.mark_dirty();
         }
+    }
+
+    /// Where the player's own turn sound is kept: beside the settings.
+    fn turn_sound_file(config_path: Option<&PathBuf>) -> Option<PathBuf> {
+        Some(config_path?.with_file_name(crate::turn::OWN_FILE))
+    }
+
+    /// Copies a sound the user picks beside the settings, and plays it.
+    pub fn pick_turn_sound(&mut self) {
+        let Some(picked) = platform::pick_sound() else { return };
+        let copied = Self::turn_sound_file(self.config_path.as_ref()).is_some_and(|file| {
+            std::fs::read(&picked).is_ok_and(|sound| {
+                crate::turn::is_sound(&sound)
+                    && file.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+                    && std::fs::write(&file, sound).is_ok()
+            })
+        });
+        if !copied {
+            self.show_toast(Toast::SoundFailed);
+            return;
+        }
+        let prefs = notify::Prefs { turn_sound: true, turn_own_sound: true, ..self.autofocus.clone() };
+        self.set_autofocus(prefs);
+        self.play_turn_sound();
+    }
+
+    pub fn play_turn_sound(&self) {
+        platform::try_turn(None, false, self.autofocus.turn_chime());
+    }
+
+    /// Shows the "your turn" banner as it will be: over the first Rétro
+    /// client, or on the screen when none runs.
+    pub fn try_turn(&self, prefs: &notify::Prefs) {
+        let accounts = &self.windows.load().accounts;
+        let client = accounts.iter().find(|w| w.game == Game::Retro).map(|w| w.hwnd);
+        platform::try_turn(client, prefs.turn_banner, prefs.turn_chime());
     }
 
     pub fn welcome_open(&self) -> bool {
@@ -859,14 +899,24 @@ impl App {
         self.mark_dirty();
     }
 
-    /// Asked after the first-launch card, never over it.
+    /// After the welcome card, for those who see both.
+    pub fn news_open(&self) -> bool {
+        !self.news_seen && !self.welcome_open()
+    }
+
+    /// Asked after the other two cards, never over them.
     pub fn update_prompt_open(&self) -> bool {
-        self.update_prompt && self.welcome_seen
+        self.update_prompt && !self.welcome_open() && !self.news_open()
     }
 
     pub fn answer_update_prompt(&mut self, ctx: &egui::Context, check: bool) {
         self.update_prompt = false;
         self.set_update_check(ctx, check);
+    }
+
+    pub fn close_news(&mut self) {
+        self.news_seen = true;
+        self.mark_dirty();
     }
 
     pub fn update_check(&self) -> bool {
@@ -899,6 +949,7 @@ impl App {
         self.update_dismissed = false;
         self.update_started = true;
         self.update_failed = None;
+        self.update_to_say = true;
         self.update_rx = Some(update::spawn_check(ctx.clone()));
     }
 
@@ -966,6 +1017,13 @@ impl App {
                     self.update_rx = None;
                 }
                 Err(TryRecvError::Empty) => {}
+            }
+            if self.update_rx.is_none() && std::mem::take(&mut self.update_to_say) {
+                self.show_toast(match (self.update_failed, self.update_found) {
+                    (Some(true), _) => Toast::CheckFailed,
+                    (_, Some(release)) => Toast::UpdateFound(release.version),
+                    _ => Toast::UpToDate,
+                });
             }
         }
         if let Some(rx) = &self.install_rx {
@@ -1040,7 +1098,7 @@ impl App {
     }
 
     pub fn request_activate(&mut self, ctx: &egui::Context) {
-        self.set_active(true);
+        self.switch(true);
         if self.activate_puts_away() {
             self.put_away(ctx);
         } else if !self.tray_prompt_seen {
@@ -1050,7 +1108,10 @@ impl App {
     }
 
     pub fn tray_prompt_open(&self) -> bool {
-        self.tray_prompt && !self.welcome_open() && !self.update_prompt_open()
+        self.tray_prompt
+            && !self.welcome_open()
+            && !self.news_open()
+            && !self.update_prompt_open()
     }
 
     /// Yes switches the option on and puts the window away at once, as
@@ -1091,7 +1152,17 @@ impl App {
     }
 
     pub fn request_deactivate(&mut self) {
-        self.set_active(false);
+        self.switch(false);
+    }
+
+    /// What the user asks for, confirmed on screen.
+    fn switch(&mut self, active: bool) {
+        if self.is_active == active {
+            return;
+        }
+        self.set_active(active);
+        let label = if active { t!("main.enabled") } else { t!("main.disabled") };
+        platform::confirm(active, label.into_owned());
     }
 
     fn set_active(&mut self, active: bool) {
@@ -1147,6 +1218,12 @@ impl App {
 
     pub fn cycle_order(&self) -> &[SlotKey] {
         &self.cycle_order
+    }
+
+    /// The button: says so, the list often looking the same after.
+    pub fn refresh_list(&mut self) {
+        self.request_refresh();
+        self.show_toast(Toast::Refreshed);
     }
 
     pub fn request_refresh(&self) {
@@ -1307,11 +1384,10 @@ impl App {
         }
     }
 
-    /// Copies the command that invites `name`, for the user to paste.
     /// One click, one Shift+D, to this client alone. The toast names what
     /// was sent, not the mount's state: the game is never read.
     pub fn send_mount(&mut self, window: WindowId, name: &str) {
-        platform::send_mount_key(window);
+        platform::send_mount_key(window, platform::foreground_window());
         self.mount_name = name.to_string();
         self.show_toast(Toast::MountSent);
     }
@@ -1320,9 +1396,23 @@ impl App {
         &self.mount_name
     }
 
+    /// The main character's client, when it is an open Dofus 3 one: where the
+    /// others are invited from.
+    pub fn inviter(&self) -> Option<WindowId> {
+        let windows = self.windows.load();
+        let main = windows.accounts.iter().find(|w| Some(&w.slot_key) == self.main_character.as_ref())?;
+        (main.game == Game::Unity).then_some(main.hwnd)
+    }
+
+    /// Copies the command that invites `name`, and brings the main character
+    /// forward: the user pastes it there, nothing is typed for them.
     pub fn copy_invite(&mut self, name: &str) {
         let copied = platform::set_clipboard(&format!("/invite {name}"));
         self.show_toast(if copied { Toast::InviteCopied } else { Toast::CopyFailed });
+        if copied && let (Some(window), Some(main)) = (self.inviter(), self.main_character.clone()) {
+            platform::focus_window(window);
+            self.set_cycle_current(main);
+        }
     }
 
     pub fn toast(&self) -> Option<(Toast, Instant)> {
@@ -1386,9 +1476,14 @@ impl App {
         let percent = config::valid_ui_scale(percent);
         if self.ui_scale != percent {
             self.ui_scale = percent;
-            ctx.set_zoom_factor(percent as f32 / 100.0);
+            ctx.set_zoom_factor(config::zoom(percent));
             self.mark_dirty();
         }
+    }
+
+    /// Height of the main screen's content, without the room left in it.
+    pub fn content_height(&self) -> f32 {
+        self.content_height
     }
 
     pub fn set_content_height(&mut self, ctx: &egui::Context, height: f32) {
@@ -1505,18 +1600,28 @@ impl App {
                 }
                 overlay::Event::Menu(overlay::MenuAction::Disable) => self.set_overlay_enabled(false),
                 overlay::Event::Menu(overlay::MenuAction::CloseAll) => self.close_all(),
-                // Never queued: "No" changes nothing.
-                overlay::Event::Menu(overlay::MenuAction::Cancel) => {}
+                // Never queued: "No" changes nothing, the other opens a menu.
+                overlay::Event::Menu(overlay::MenuAction::Cancel | overlay::MenuAction::Colors(_)) => {}
+                overlay::Event::Menu(overlay::MenuAction::Paint(window, color)) => {
+                    self.set_overlay_color(window, color);
+                }
                 overlay::Event::Menu(overlay::MenuAction::Close(window)) => {
                     crate::close::request(window);
                 }
+                // The player stays on the character they picked.
+                overlay::Event::Mount(window) => platform::send_mount_key(window, None),
+                // `pick` turns it into the event above.
+                overlay::Event::Menu(overlay::MenuAction::Mount(_)) => {}
                 overlay::Event::Focused(slot) => self.set_cycle_current(slot),
             }
         }
 
         let bar = overlay::overlay_viewport();
         if !self.overlay_wanted() {
-            if self.overlay_registered {
+            if self.overlay_shown {
+                self.fade_overlay(ctx, false);
+            }
+            if self.overlay_registered && !self.overlay_still_leaving(ctx) {
                 // egui closes the windows at the end of the next root pass
                 // that doesn't register them; they come back as new windows.
                 ctx.send_viewport_cmd_to(bar, egui::ViewportCommand::Visible(false));
@@ -1525,11 +1630,11 @@ impl App {
                 st.window = None;
                 st.tip_window = None;
                 st.menu_window = None;
+                st.sub_window = None;
                 st.sent_size = None;
                 st.gesture = None;
                 st.pending_front = None;
                 self.overlay_registered = false;
-                self.overlay_shown = false;
             }
             return;
         }
@@ -1586,12 +1691,56 @@ impl App {
         }
         let show = show && attached;
         if show != self.overlay_shown {
-            ctx.send_viewport_cmd_to(bar, egui::ViewportCommand::Visible(show));
-            if !show {
-                ui::overlay::close_popups(ctx, &mut overlay::lock(&self.overlay));
-            }
-            self.overlay_shown = show;
+            self.fade_overlay(ctx, show);
         }
+        if self.overlay_leaving.is_some() && !self.overlay_still_leaving(ctx) {
+            ctx.send_viewport_cmd_to(bar, egui::ViewportCommand::Visible(false));
+        }
+    }
+
+    /// The colour behind a character's head. None: picked for it.
+    fn set_overlay_color(&mut self, window: WindowId, color: Option<crate::tint::Chosen>) {
+        let key = overlay::lock(&self.overlay)
+            .slots
+            .iter()
+            .find(|slot| slot.window == window)
+            .map(|slot| slot.key.clone());
+        let Some(key) = key else { return };
+        match color {
+            Some(color) => self.overlay_colors.insert(key, color.name().to_string()),
+            None => self.overlay_colors.remove(&key),
+        };
+        // Built again, with everyone's colours.
+        self.overlay_slots_from = Default::default();
+        self.mark_dirty();
+    }
+
+    /// Starts bringing the bar into view, or out of it.
+    fn fade_overlay(&mut self, ctx: &egui::Context, show: bool) {
+        let mut st = overlay::lock(&self.overlay);
+        if let Some(window) = st.window {
+            platform::overlay::fade(window, show, ui::motion::fade_time());
+        }
+        if show {
+            ctx.send_viewport_cmd_to(overlay::overlay_viewport(), egui::ViewportCommand::Visible(true));
+        } else {
+            ui::overlay::close_popups(ctx, &mut st);
+        }
+        drop(st);
+        self.overlay_shown = show;
+        self.overlay_leaving = (!show).then(Instant::now);
+    }
+
+    /// Whether the bar is still fading out: another pass comes at its end.
+    fn overlay_still_leaving(&mut self, ctx: &egui::Context) -> bool {
+        let Some(since) = self.overlay_leaving else { return false };
+        let left = ui::motion::fade_time().saturating_sub(since.elapsed());
+        if left.is_zero() {
+            self.overlay_leaving = None;
+            return false;
+        }
+        ctx.request_repaint_after(left);
+        true
     }
 
     /// Rebuilds the overlay slots when the running clients, their order,
@@ -1612,38 +1761,58 @@ impl App {
                 let head = self.head_name(w);
                 // A Retro title names no class: the chosen head does.
                 let class = w.class.clone().or_else(|| head.map(class_label));
-                (w.slot_key.clone(), w.hwnd, class, head, self.binding_for_account(&w.slot_key))
+                (w.slot_key.clone(), w.hwnd, w.game, class, head, self.binding_for_account(&w.slot_key))
             })
             .collect();
         drop(snap);
-        let from = (known, running);
+        let from = (known, running, self.main_character.clone());
         if from == self.overlay_slots_from {
             return;
         }
 
         let names: Vec<&str> = from.0.iter().map(String::as_str).collect();
         let initials = overlay::initials(&names);
-        for name in from.1.iter().filter_map(|(_, _, _, head, _)| *head) {
+        for name in from.1.iter().filter_map(|(_, _, _, _, head, _)| *head) {
             if !self.overlay_icons.contains_key(name)
                 && let Some(icon) = decode_overlay_icon(ctx, name)
             {
                 self.overlay_icons.insert(name, icon);
             }
         }
+        let live = !from.1.is_empty();
         let icons = &self.overlay_icons;
+        let chosen = |key: &str| self.overlay_colors.get(key).and_then(|name| crate::tint::Chosen::named(name));
+        // By name: moving a character in the list changes no colour.
+        let mut heads: Vec<_> = from
+            .1
+            .iter()
+            .filter(|(key, ..)| chosen(key).is_none())
+            .filter_map(|(key, _, _, _, head, _)| Some((key, icons.get((*head)?)?.1.as_slice())))
+            .collect();
+        heads.sort_unstable_by_key(|(key, _)| key.as_str());
+        let taken: Vec<f32> = from.1.iter().filter_map(|(key, ..)| chosen(key)?.hue()).collect();
+        let given = crate::tint::distinct(&heads.iter().map(|(_, hues)| *hues).collect::<Vec<_>>(), &taken);
+        let hues: HashMap<_, _> = heads.iter().map(|(key, _)| *key).zip(given).collect();
         let slots = from
             .1
             .iter()
-            .map(|(key, window, class, head, trigger)| overlay::Slot {
+            .map(|(key, window, game, class, head, trigger)| overlay::Slot {
                 key: key.clone(),
                 window: *window,
-                icon: head.and_then(|name| icons.get(name).cloned()),
+                mount: *game == Game::Retro && platform::HAS_MOUNT,
+                icon: head.and_then(|name| Some(icons.get(name)?.0.clone())),
+                hue: hues.get(key).copied().flatten(),
+                chosen: chosen(key),
+                main: from.2.as_ref() == Some(key),
                 initials: initials.get(key.as_str()).cloned().unwrap_or_default(),
                 class: class.clone(),
                 binding: trigger.map(|t| t.display_label()),
             })
             .collect();
-        overlay::lock(&self.overlay).slots = slots;
+        // The last client is gone: the bar leaves with the heads it had.
+        if live {
+            overlay::lock(&self.overlay).slots = slots;
+        }
         self.overlay_slots_from = from;
         ctx.request_repaint_of(overlay::overlay_viewport());
     }
@@ -1672,10 +1841,10 @@ impl App {
         self.show_toast(Toast::Imported);
     }
 
-    /// Forgets every setting.
+    /// Puts every setting back to its default.
     pub fn reset_settings(&mut self, ctx: &egui::Context) {
         self.apply_settings(ctx, Settings::from_stored(None));
-        self.set_autostart(false);
+        self.set_autostart(true);
         self.show_toast(Toast::Reset);
     }
 
@@ -1688,9 +1857,7 @@ impl App {
         self.set_always_on_top(ctx, new.always_on_top);
         self.set_shorten_titles(new.shorten_titles);
         self.set_shortcuts_only_in_dofus(new.shortcuts_only_in_dofus);
-        self.close_shortcut = new.close_shortcut;
-        self.close_modifier = new.close_modifier;
-        self.push_close_modifier();
+        self.no_animations = new.no_animations;
         self.set_autofocus(new.autofocus);
         for mode in Mode::ALL {
             self.set_mode_overlay(mode, new.mode_overlay[mode as usize]);
@@ -1705,8 +1872,8 @@ impl App {
         self.overlay_visibility = new.overlay_visibility;
         self.overlay_head = new.overlay_head;
         self.overlay_pos = new.overlay_pos;
-        self.update_check = new.update_check;
         self.update_prompt = new.update_prompt;
+        self.update_check = new.update_check;
         self.welcome_seen = new.welcome_seen;
         self.tray_prompt_seen = new.tray_prompt_seen;
         self.tray_prompt = false;
@@ -1714,6 +1881,8 @@ impl App {
         movemode::set_placement(new.indicator);
         self.title_regex = new.title_regex;
         self.retro_icons = new.retro_icons;
+        self.overlay_colors = new.overlay_colors;
+        self.overlay_slots_from = Default::default();
         // Where the client was last seen is not a choice: kept.
         self.retro_exe = new.retro_exe.or(self.retro_exe.take());
         self.unity_exe = new.unity_exe.or(self.unity_exe.take());
@@ -1751,8 +1920,7 @@ impl App {
             theme: self.theme,
             title_regex: self.title_regex.clone(),
             shortcuts_only_in_dofus: self.shortcuts_only_in_dofus,
-            close_shortcut: self.close_shortcut,
-            close_modifier: self.close_modifier,
+            no_animations: self.no_animations,
             minimize_to_taskbar: self.minimize_to_taskbar,
             hide_to_tray: !self.minimize_to_taskbar,
             always_on_top: self.always_on_top,
@@ -1765,6 +1933,7 @@ impl App {
             overlay_pos: self.overlay_pos,
             update_check: Some(self.update_check),
             welcome_seen: self.welcome_seen,
+            news_seen: if self.news_seen { ui::news::VERSION.into() } else { String::new() },
             tray_prompt_seen: self.tray_prompt_seen,
             indicator_pos: self.indicator.corner,
             indicator_scale: self.indicator.scale,
@@ -1772,6 +1941,7 @@ impl App {
             activate_on_launch: self.activate_on_launch,
             shorten_titles: self.shorten_titles,
             retro_icons: self.retro_icons.clone(),
+            overlay_colors: self.overlay_colors.clone(),
             retro_exe: self.retro_exe.clone(),
             maximize_retro: self.maximize_retro,
             move_overlay: self.mode_overlay(Mode::Move),
@@ -1784,6 +1954,22 @@ impl App {
             quest_key: self.bindings.get(&BindingTarget::QuestMode).copied(),
             unity_exe: self.unity_exe.clone(),
             ui_scale: self.ui_scale,
+        }
+    }
+
+    /// A mode left on goes off once the last client of its game is closed.
+    fn stop_modes_of_closed_games(&mut self, ctx: &egui::Context) {
+        let snap = self.windows.load();
+        for mode in Mode::ALL {
+            let retro = mode.game() == Game::Retro;
+            let open = snap.accounts.iter().any(|w| w.game == mode.game())
+                || snap.logins.iter().any(|w| snap.retro_logins.contains(w) == retro);
+            let on = movemode::is_active(mode);
+            match self.mode_watch[mode as usize].check(Instant::now(), on, open) {
+                movemode::Verdict::Keep => {}
+                movemode::Verdict::Wait(left) => ctx.request_repaint_after(left),
+                movemode::Verdict::Stop => movemode::set_active(mode, false),
+            }
         }
     }
 
@@ -1867,21 +2053,21 @@ impl App {
     /// points, so a new scale resizes the window too.
     fn apply_dynamic_height(&mut self, ctx: &egui::Context) {
         const TITLE_BAR: f32 = ui::header::HEIGHT;
-        const MIN: f32 = 280.0;
         let mut desired = TITLE_BAR + self.content_height;
-        // While a card is open, the viewport is kept at least that tall (+
-        // margin) so it isn't clipped at the bottom.
-        if self.show_settings {
-            desired = desired.max(TITLE_BAR + ui::settings::CARD_HEIGHT + 20.0);
-        }
+        // Always room for the settings: opening them never resizes the window,
+        // which Windows answers with a picture frozen for a moment.
+        desired = desired.max(TITLE_BAR + ui::settings::CARD_HEIGHT + 20.0);
         if self.welcome_open() {
             desired = desired.max(TITLE_BAR + ui::welcome::card_height(ctx) + 20.0);
         }
-        if self.tray_prompt_open() {
-            desired = desired.max(ui::update::tray_card_height(ctx) + 20.0);
+        if self.news_open() {
+            desired = desired.max(ui::news::card_height(ctx) + 20.0);
         }
         if self.update_prompt_open() {
             desired = desired.max(ui::update::prompt_card_height(ctx) + 20.0);
+        }
+        if self.tray_prompt_open() {
+            desired = desired.max(ui::update::tray_card_height(ctx) + 20.0);
         }
         // What the screen holds above the taskbar.
         let ppp = ctx.pixels_per_point();
@@ -1889,7 +2075,7 @@ impl App {
             .main_window
             .and_then(platform::placement::work_height)
             .map_or(800.0, |px| px as f32 / ppp);
-        let desired = desired.max(MIN).min(screen);
+        let desired = desired.max(MIN_HEIGHT).min(screen);
         // Narrower than usual on a screen that can't hold the full width.
         let width = self
             .main_window
@@ -1899,35 +2085,38 @@ impl App {
         // Windows drops or undoes a resize asked of a minimized window, and
         // the bottom of the content would stay cut off: ask again until the
         // window has the height, a few times at most.
-        let (minimized, actual, now) = ctx.input(|i| {
+        let now = ctx.input(|i| i.time);
+        let (minimized, actual) = ctx.input(|i| {
             let viewport = i.viewport();
             let height = viewport.inner_rect.map(|r| r.height());
-            (viewport.minimized == Some(true), height, i.time)
+            (viewport.minimized == Some(true), height)
         });
         if minimized {
             return;
         }
-        let off = actual.is_some_and(|h| (h - desired).abs() > 2.0);
-        if !off {
+        let zoom = ctx.zoom_factor();
+        let changed =
+            (desired - self.last_synced_height).abs() > 0.5 || zoom != self.last_synced_zoom;
+        if changed {
+            self.last_synced_height = desired;
+            self.last_synced_zoom = zoom;
+            self.resize_tries = 0;
+        }
+        let off = !changed && actual.is_some_and(|h| (h - desired).abs() > 2.0);
+        if !changed && !off {
             self.resize_tries = 0;
         }
         let again = off && self.resize_tries < 5 && now - self.resize_asked_at > 0.3;
         if off && self.resize_tries < 5 {
             ctx.request_repaint_after(std::time::Duration::from_millis(350));
         }
-
-        let zoom = ctx.zoom_factor();
-        let changed =
-            (desired - self.last_synced_height).abs() > 0.5 || zoom != self.last_synced_zoom;
+        if again {
+            self.resize_tries += 1;
+        }
         if changed || again {
-            self.resize_tries = if changed { 0 } else { self.resize_tries + 1 };
             self.resize_asked_at = now;
-            let size = egui::vec2(width, desired);
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
-            self.last_synced_height = desired;
-            self.last_synced_zoom = zoom;
             if let Some(window) = self.main_window {
-                platform::placement::keep_on_screen(
+                platform::placement::resize(
                     window,
                     (width * ppp).round() as i32,
                     (desired * ppp).round() as i32,
@@ -1966,6 +2155,7 @@ impl eframe::App for App {
         self.sync_taskbar(ctx);
         self.ensure_cycle_order_covers_snapshot();
         self.sync_state_to_hooks(false);
+        self.stop_modes_of_closed_games(ctx);
         self.update_tray_status(false);
         self.update_overlay(ctx);
         self.flush_if_due(ctx);
@@ -1993,7 +2183,7 @@ impl eframe::App for App {
                     // a later Visible(false) gets deduplicated when eframe
                     // already thinks the viewport is hidden.
                     let new_active = !self.is_active;
-                    self.set_active(new_active);
+                    self.switch(new_active);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     if new_active {
                         // Tray Activer: back where it was, or away if the
@@ -2014,6 +2204,7 @@ impl eframe::App for App {
             self.visuals_applied = true;
         }
 
+        ui::motion::set_enabled(ctx, self.animations());
         self.apply_dynamic_height(ctx);
         self.track_window_pos();
 
@@ -2021,14 +2212,15 @@ impl eframe::App for App {
         ui::header::draw(ui, self);
         ui::main_view::draw(ui, self);
         ui::settings::draw(ctx, self);
-        ui::widgets::frame(ctx, self.theme());
         // Above the settings card, which can ask for a shortcut too.
         ui::capture::draw(ctx, self);
-        ui::update::draw_prompt(ctx, self);
         ui::update::draw_tray_prompt(ctx, self);
+        ui::update::draw_prompt(ctx, self);
+        ui::news::draw(ctx, self);
         ui::welcome::draw(ctx, self);
 
-        if self.overlay_wanted() {
+        // Until the end of its fade once it is turned off.
+        if self.overlay_wanted() || self.overlay_leaving.is_some() {
             ui::overlay::register(ctx, &self.overlay);
             if !self.overlay_registered {
                 // Next pass: `logic` asks the new, hidden bar to attach.

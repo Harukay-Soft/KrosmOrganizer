@@ -30,6 +30,8 @@ static MAIN_HWND: OnceLock<MainWindow> = OnceLock::new();
 
 pub fn register_main_window(window: MainWindow) {
     let _ = MAIN_HWND.set(window);
+    super::round_corners(window.hwnd());
+    super::placement::watch(window.hwnd());
 }
 
 /// The clipboard needs a window to own what is put on it.
@@ -39,7 +41,13 @@ pub fn set_clipboard(text: &str) -> bool {
 
 pub fn pick_file(save: bool, name: &str) -> Option<std::path::PathBuf> {
     let owner = MAIN_HWND.get()?.hwnd();
-    super::dialog::pick_file(owner, save, name)
+    super::dialog::pick_file(owner, save, name, ("KrosmOrganizer", "json"))
+}
+
+/// A WAV file to open.
+pub fn pick_sound() -> Option<std::path::PathBuf> {
+    let owner = MAIN_HWND.get()?.hwnd();
+    super::dialog::pick_file(owner, false, "", ("WAV", "wav"))
 }
 
 /// Minimized or hidden.

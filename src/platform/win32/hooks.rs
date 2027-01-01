@@ -1,9 +1,6 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_RMENU, VK_SHIFT,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage,
     KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP,
@@ -12,7 +9,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::hooks;
-use crate::triggers::{Modifiers, MouseBtn, Trigger, WheelDir};
+use crate::triggers::{MouseBtn, Trigger, WheelDir};
 
 /// Time of each key's last down event (`KBDLLHOOKSTRUCT::time`), 0 once
 /// released. The LL hook flags no autorepeat: a held shortcut would
@@ -90,25 +87,12 @@ unsafe extern "system" fn kb_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> 
         return CallNextHookEx(None, code, wparam, lparam);
     }
 
-    if hooks::handle(Trigger::Key(vk), held_modifiers(), repeat) {
+    if hooks::handle(Trigger::Key(vk), repeat) {
         return LRESULT(1);
     }
 
     CallNextHookEx(None, code, wparam, lparam)
 }}
-
-/// Modifiers down right now. Inside the hook, the asynchronous state is
-/// that of the keys before the current event, which is what a modifier
-/// held with a shortcut is. AltGr reaches the hook as left Ctrl + right
-/// Alt: with the right Alt down, Ctrl doesn't count, or typing an AltGr
-/// character on a bound key would close a client.
-fn held_modifiers() -> Modifiers {
-    let held = |vk: VIRTUAL_KEY| unsafe { GetAsyncKeyState(i32::from(vk.0)) } < 0;
-    Modifiers {
-        ctrl: held(VK_CONTROL) && !held(VK_RMENU),
-        shift: held(VK_SHIFT),
-    }
-}
 
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT { unsafe {
     if code < 0 {
@@ -155,7 +139,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         return CallNextHookEx(None, code, wparam, lparam);
     };
 
-    if hooks::handle(t, held_modifiers(), false) {
+    if hooks::handle(t, false) {
         return LRESULT(1);
     }
 

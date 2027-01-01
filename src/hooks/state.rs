@@ -3,7 +3,7 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::movemode::Mode;
 use crate::platform::WindowId;
-use crate::triggers::{Modifier, Trigger};
+use crate::triggers::Trigger;
 
 /// What the hook should do when a Trigger matches.
 #[derive(Debug, Clone, Copy)]
@@ -13,7 +13,7 @@ pub enum BindingAction {
     CyclePrev,
     ToggleMove(Mode),
     ToggleOverlay,
-    /// The main character's shortcut: brings it forward, never closes it.
+    /// The main character's shortcut: brings it forward.
     Main(WindowId),
 }
 
@@ -21,8 +21,6 @@ pub enum BindingAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookAction {
     Focus(WindowId),
-    /// The account's shortcut came with the close modifier.
-    Close(WindowId),
     ToggleMove(Mode),
     /// The key of both modes, pressed with that window in front.
     ToggleMoveOf(WindowId),
@@ -44,9 +42,6 @@ pub struct HookState {
     /// Bindings only fire while a Dofus window is in front; elsewhere the
     /// key or button goes through untouched.
     pub dofus_only: bool,
-    /// Held with an account's shortcut, closes its client instead. None:
-    /// the option is off.
-    pub close_modifier: Option<Modifier>,
 }
 
 pub static HOOK_STATE: OnceLock<Mutex<HookState>> = OnceLock::new();

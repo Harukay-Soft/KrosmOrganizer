@@ -26,10 +26,8 @@
 //!   does nothing to a window `is_dofus_window` doesn't recognise.
 //! - Global input: `spawn_hooks()` starts the system-wide keyboard and
 //!   mouse listeners. They stay inert while `hooks::is_enabled()` is false,
-//!   and hand each trigger, with the modifiers held, to `hooks::handle`,
-//!   which says whether to swallow it. `CLOSE_MODIFIERS: &[Modifier]` are
-//!   the modifiers the listeners report that may close a client: never
-//!   empty, the first is the default (`Modifier::default()`).
+//!   and hand each trigger to `hooks::handle`, which says whether to
+//!   swallow it.
 //! - Keys: `Trigger::Key` holds a platform-native key code.
 //!   `key_from_event(egui::Key, Option<egui::Key>) -> Option<u32>` converts
 //!   an egui key press into it, `key_label(u32) -> String` displays it.
@@ -65,15 +63,22 @@
 //! - Clipboard: `HAS_CLIPBOARD: bool`; `set_clipboard(&str) -> bool` writes a
 //!   text for the user to paste. Nothing is read from it.
 //! - Settings file: `HAS_FILE_DIALOG: bool`; `pick_file(save, name)` asks the
-//!   user for a path with the system's window.
+//!   user for a path with the system's window, `pick_sound()` for a WAV.
+//! - `rounds_corners()`: whether the system rounds the windows itself.
 //! - Start with the system: `HAS_AUTOSTART: bool`; `autostart()` and
 //!   `set_autostart(bool)`, which the user alone switches.
-//! - Mount: `HAS_MOUNT: bool`; `send_mount_key(WindowId)` brings that one
-//!   Dofus Rétro client to the front, presses Shift+D once and comes back.
+//! - Mount: `HAS_MOUNT: bool`; `send_mount_key(WindowId, Option<WindowId>)` brings that one
+//!   Dofus Rétro client to the front, presses Shift+D once and comes back
+//!   to the second window.
 //!   Called for one click of the user, never in a loop over clients.
 //! - Move and quest modes (`crate::movemode`): `HAS_MOVE_MODE: bool`;
 //!   `spawn_move_mode()` watches the user's clicks, `move_indicator(..)`
-//!   shows or hides the on-screen indicator.
+//!   shows or hides the on-screen indicator, `mode_banner(..)` draws it for
+//!   the settings.
+//! - "Your turn" banner (`crate::turn`): `try_turn(Option<WindowId>, banner, sound)`
+//!   shows it on demand; the notifications' thread shows it otherwise.
+//!   `confirm(on, label)` shows `crate::confirm`'s picture above the taskbar
+//!   for a moment, without taking the focus.
 //! - Notifications (`crate::notify`): `HAS_NOTIFICATIONS: bool`; the
 //!   settings tab exists only when true, but `spawn_notifications`,
 //!   `unlock_foreground` and `restore_foreground_lock` must exist either
@@ -95,6 +100,9 @@
 //!     own). `overlay::activate(OverlayWindow)` brings the menu in front,
 //!     right after the click that opened it: it takes the focus so that a
 //!     click elsewhere closes it, then gives the foreground back.
+//!   - `overlay::make_fading(OverlayWindow)` hides the bar until
+//!     `overlay::fade(OverlayWindow, bool, Duration)` brings it into view or
+//!     out of it; App hides its window at the end.
 //!   - `overlay::rect(OverlayWindow) -> Option<ScreenRect>`,
 //!     `overlay::move_to(OverlayWindow, (i32, i32))` (never activates),
 //!     `overlay::cursor_position() -> (i32, i32)`.

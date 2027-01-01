@@ -31,7 +31,7 @@ use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, U
 
 use super::process::{self, ExeCache};
 use super::focus::stop_flashing;
-use super::{focus_window, foreground_window};
+use super::{focus_window, foreground_window, turn};
 use crate::dofus::WindowsSnapshot;
 use crate::notify::{self, Access, Shared, System, Toast};
 use crate::platform::WindowId;
@@ -170,6 +170,10 @@ impl System for Windows {
             stop_flashing(window);
         }
         done
+    }
+
+    fn announce_turn(&mut self, window: WindowId, banner: bool, sound: Option<u8>) {
+        turn::announce_turn(window, banner, sound);
     }
 
     fn return_to(&mut self, sender: WindowId, recipient: WindowId) {

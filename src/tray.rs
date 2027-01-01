@@ -25,6 +25,7 @@ pub struct TrayController {
     show_item: MenuItem,
     toggle_item: MenuItem,
     status_item: MenuItem,
+    restart_item: MenuItem,
     quit_item: MenuItem,
     /// Last (active, count) pushed via `set_status`. Cached so `relocalize`
     /// can rebuild the localized status label without the caller having to
@@ -61,6 +62,7 @@ impl TrayController {
     /// rather than waiting for the next watcher tick.
     pub fn relocalize(&mut self) {
         self.show_item.set_text(rust_i18n::t!("tray.show").as_ref());
+        self.restart_item.set_text(rust_i18n::t!("tray.restart").as_ref());
         self.quit_item.set_text(rust_i18n::t!("tray.quit").as_ref());
         let (active, count) = self.last_status;
         let toggle_label = if active {
@@ -85,6 +87,7 @@ pub fn install(
         false, // disabled — informational only
         None,
     );
+    let restart_item = MenuItem::new(rust_i18n::t!("tray.restart").as_ref(), true, None);
     let quit_item = MenuItem::new(rust_i18n::t!("tray.quit").as_ref(), true, None);
 
     menu.append(&show_item)?;
@@ -93,10 +96,12 @@ pub fn install(
     menu.append(&PredefinedMenuItem::separator())?;
     menu.append(&toggle_item)?;
     menu.append(&PredefinedMenuItem::separator())?;
+    menu.append(&restart_item)?;
     menu.append(&quit_item)?;
 
     let show_id = show_item.id().clone();
     let toggle_id = toggle_item.id().clone();
+    let restart_id = restart_item.id().clone();
     let quit_id = quit_item.id().clone();
 
     let ctx_menu = ctx.clone();
@@ -116,7 +121,10 @@ pub fn install(
             show_main_window();
             let _ = tx_menu.send(TrayEvent::ToggleRequested { was_away });
             ctx_menu.request_repaint();
-        } else if ev.id == quit_id {
+        } else if ev.id == restart_id || ev.id == quit_id {
+            if ev.id == restart_id && let Ok(exe) = std::env::current_exe() {
+                let _ = crate::RELAUNCH.set(exe);
+            }
             close_main_window();
             ctx_menu.request_repaint();
         }
@@ -156,6 +164,7 @@ pub fn install(
         show_item,
         toggle_item,
         status_item,
+        restart_item,
         quit_item,
         // Status item is initialized with the inactive label above; mirror
         // that here so the first `relocalize` produces the same string.

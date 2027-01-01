@@ -1,4 +1,5 @@
-//! The system's "Open" and "Save as" windows, for the settings file.
+//! The system's "Open" and "Save as" windows, for the settings file and the
+//! turn's sound.
 
 use std::path::PathBuf;
 
@@ -10,10 +11,12 @@ use windows::Win32::UI::Controls::Dialogs::{
 };
 
 /// `None` when the user cancels. Blocks until the window is closed.
-pub(super) fn pick_file(owner: HWND, save: bool, name: &str) -> Option<PathBuf> {
+/// `kind`: what the files are called, and their extension.
+pub(super) fn pick_file(owner: HWND, save: bool, name: &str, kind: (&str, &str)) -> Option<PathBuf> {
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let filter = wide("KrosmOrganizer (*.json)\0*.json\0");
-    let extension = wide("json");
+    let (what, ending) = kind;
+    let filter = wide(&format!("{what} (*.{ending})\0*.{ending}\0"));
+    let extension = wide(ending);
     let mut file = [0u16; 1024];
     for (slot, unit) in file.iter_mut().zip(name.encode_utf16().take(1000)) {
         *slot = unit;

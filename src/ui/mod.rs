@@ -1,6 +1,8 @@
 pub mod capture;
 pub mod header;
 pub mod main_view;
+pub mod motion;
+pub mod news;
 pub mod overlay;
 pub mod shadow;
 pub mod settings;

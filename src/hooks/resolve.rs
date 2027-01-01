@@ -1,6 +1,6 @@
 use super::state::{BindingAction, HookAction, HookState};
 use crate::platform::WindowId;
-use crate::triggers::{Modifiers, Trigger};
+use crate::triggers::Trigger;
 
 /// Looks up the trigger against the binding table and returns what to do,
 /// advancing the cycler cursor as needed. Caller still holds the lock.
@@ -14,14 +14,9 @@ use crate::triggers::{Modifiers, Trigger};
 ///   mouse (taskbar, click in game) since our last focus, and Next / Prev
 ///   must continue from where they actually are.
 ///
-/// An account's shortcut with the close modifier held closes its client
-/// and leaves the cursor alone. Not with the wheel: one notch sends
-/// several events, and Ctrl + wheel zooms in most apps. Cycle shortcuts
-/// ignore the modifier.
 pub(super) fn resolve_action(
     state: &mut HookState,
     trigger: Trigger,
-    held: Modifiers,
     foreground: impl FnOnce() -> Option<WindowId>,
     is_dofus: impl FnOnce(WindowId) -> bool,
 ) -> Option<HookAction> {
@@ -52,12 +47,6 @@ pub(super) fn resolve_action(
             });
         }
         BindingAction::ToggleOverlay => return Some(HookAction::ToggleOverlay),
-        BindingAction::Focus(h)
-            if !matches!(trigger, Trigger::Wheel(_))
-                && state.close_modifier.is_some_and(|m| held.contains(m)) =>
-        {
-            return Some(HookAction::Close(h));
-        }
         BindingAction::Focus(h) | BindingAction::Main(h) => {
             // A direct focus binding aligns the cycler on its target so the
             // next CycleNext from there continues the user's expected flow.
@@ -87,10 +76,6 @@ pub(super) fn resolve_action(
 mod tests {
     use super::*;
     use crate::movemode::Mode;
-    use crate::triggers::{Modifier, MouseBtn, WheelDir};
-
-    const NONE: Modifiers = Modifiers { ctrl: false, shift: false };
-    const CTRL: Modifiers = Modifiers { ctrl: true, ..NONE };
 
     fn w(n: i16) -> WindowId {
         WindowId::test(n)
@@ -106,16 +91,13 @@ mod tests {
             cycle_index: 0,
             cycle_current_hwnd: None,
             dofus_only: false,
-            close_modifier: None,
         }
     }
 
-    /// `resolve_action` with no modifier held, the window in front fixed
-    /// and no Dofus window outside the cycle: the window brought forward.
+    /// `resolve_action` with the window in front fixed and no Dofus window outside the cycle: the window brought forward.
     fn resolve(st: &mut HookState, trigger: Trigger, fg: Option<i16>) -> Option<WindowId> {
-        match resolve_action(st, trigger, NONE, move || fg.map(w), |_| false)? {
+        match resolve_action(st, trigger, move || fg.map(w), |_| false)? {
             HookAction::Focus(h) => Some(h),
-            HookAction::Close(h) => panic!("closed {h:?} with no modifier held"),
             HookAction::ToggleMove(_) | HookAction::ToggleMoveOf(_) => {
                 panic!("no move mode binding here")
             }
@@ -124,13 +106,12 @@ mod tests {
     }
 
     #[test]
-    fn the_main_character_comes_forward_even_with_the_close_modifier() {
+    fn the_main_character_comes_forward() {
         let mut st = make_state(
             vec![(Trigger::Key(0x70), BindingAction::Main(w(200)))],
             &[100, 200],
         );
-        st.close_modifier = Some(Modifier::Ctrl);
-        let got = resolve_action(&mut st, Trigger::Key(0x70), CTRL, || None, |_| false);
+        let got = resolve_action(&mut st, Trigger::Key(0x70), || None, |_| false);
         assert_eq!(got, Some(HookAction::Focus(w(200))));
         assert_eq!(st.cycle_index, 1);
     }
@@ -160,7 +141,6 @@ mod tests {
         let r = resolve_action(
             &mut st,
             Trigger::Key(0x70),
-            NONE,
             || panic!("focus needs no foreground"),
             |_| panic!("focus needs no process lookup"),
         );
@@ -317,7 +297,6 @@ mod tests {
         let r = resolve_action(
             &mut st,
             Trigger::Key(0x70),
-            NONE,
             || Some(w(100)),
             |_| panic!("an account of the cycle is Dofus"),
         );
@@ -333,7 +312,7 @@ mod tests {
         );
         st.dofus_only = true;
         let r =
-            resolve_action(&mut st, Trigger::Key(0x70), NONE, || Some(w(777)), |h| h == w(777));
+            resolve_action(&mut st, Trigger::Key(0x70), || Some(w(777)), |h| h == w(777));
         assert_eq!(r, Some(HookAction::Focus(w(300))));
     }
 
@@ -347,7 +326,6 @@ mod tests {
         let r = resolve_action(
             &mut st,
             Trigger::Key(0x41),
-            CTRL,
             || panic!("unbound key: no foreground lookup"),
             |_| panic!("unbound key: no process lookup"),
         );
@@ -355,81 +333,11 @@ mod tests {
     }
 
     #[test]
-    fn close_modifier_closes_the_account_and_leaves_the_cursor() {
-        let mut st = make_state(
-            vec![
-                (Trigger::Key(0x70), BindingAction::Focus(w(300))),
-                (Trigger::Mouse(MouseBtn::X1), BindingAction::Focus(w(200))),
-            ],
-            &[100, 200, 300],
-        );
-        st.close_modifier = Some(Modifier::Ctrl);
-        st.cycle_current_hwnd = Some(w(100));
-        let close = |st: &mut HookState, trigger| {
-            resolve_action(
-                st,
-                trigger,
-                Modifiers { shift: true, ..CTRL },
-                || panic!("closing needs no foreground"),
-                |_| panic!("closing needs no process lookup"),
-            )
-        };
-        assert_eq!(close(&mut st, Trigger::Key(0x70)), Some(HookAction::Close(w(300))));
-        assert_eq!(close(&mut st, Trigger::Mouse(MouseBtn::X1)), Some(HookAction::Close(w(200))));
-        assert_eq!(st.cycle_index, 0);
-        assert_eq!(st.cycle_current_hwnd, Some(w(100)));
-    }
-
-    #[test]
-    fn other_modifiers_still_focus() {
-        // Before the option existed, every modifier was ignored: Ctrl + F1
-        // brought F1's account forward. It still does unless Ctrl is the
-        // close modifier.
-        let mut st = make_state(
-            vec![(Trigger::Key(0x70), BindingAction::Focus(w(300)))],
-            &[300],
-        );
-        let focus = Some(HookAction::Focus(w(300)));
-        assert_eq!(resolve_action(&mut st, Trigger::Key(0x70), CTRL, || None, |_| false), focus);
-        st.close_modifier = Some(Modifier::Shift);
-        assert_eq!(resolve_action(&mut st, Trigger::Key(0x70), CTRL, || None, |_| false), focus);
-    }
-
-    #[test]
-    fn close_modifier_spares_the_wheel_and_the_cycle() {
-        let mut st = make_state(
-            vec![
-                (Trigger::Wheel(WheelDir::Up), BindingAction::Focus(w(300))),
-                (Trigger::Key(0x70), BindingAction::CycleNext),
-            ],
-            &[100, 200, 300],
-        );
-        st.close_modifier = Some(Modifier::Ctrl);
-        let r = resolve_action(&mut st, Trigger::Wheel(WheelDir::Up), CTRL, || None, |_| false);
-        assert_eq!(r, Some(HookAction::Focus(w(300))));
-        let r = resolve_action(&mut st, Trigger::Key(0x70), CTRL, || Some(w(300)), |_| false);
-        assert_eq!(r, Some(HookAction::Focus(w(100))));
-    }
-
-    #[test]
-    fn dofus_only_also_gates_the_close() {
-        let mut st = make_state(
-            vec![(Trigger::Key(0x70), BindingAction::Focus(w(300)))],
-            &[300],
-        );
-        st.dofus_only = true;
-        st.close_modifier = Some(Modifier::Ctrl);
-        assert_eq!(resolve_action(&mut st, Trigger::Key(0x70), CTRL, || Some(w(999)), |_| false), None);
-        let r = resolve_action(&mut st, Trigger::Key(0x70), CTRL, || Some(w(300)), |_| false);
-        assert_eq!(r, Some(HookAction::Close(w(300))));
-    }
-
-    #[test]
     fn move_mode_is_switched_from_the_game_only() {
         let binding = (Trigger::Key(0xDE), BindingAction::ToggleMove(Mode::Quest));
         let mut st = make_state(vec![binding], &[100]);
         let toggle = |st: &mut HookState, fg: i16| {
-            resolve_action(st, Trigger::Key(0xDE), NONE, move || Some(w(fg)), |_| false)
+            resolve_action(st, Trigger::Key(0xDE), move || Some(w(fg)), |_| false)
         };
         assert_eq!(toggle(&mut st, 100), Some(HookAction::ToggleMove(Mode::Quest)));
         // In another application the key goes through.
@@ -442,9 +350,9 @@ mod tests {
         let bindings = Mode::ALL.map(|mode| (key, BindingAction::ToggleMove(mode)));
         let mut st = make_state(bindings.to_vec(), &[100, 200]);
         for front in [100, 200] {
-            let got = resolve_action(&mut st, key, NONE, move || Some(w(front)), |_| false);
+            let got = resolve_action(&mut st, key, move || Some(w(front)), |_| false);
             assert_eq!(got, Some(HookAction::ToggleMoveOf(w(front))));
         }
-        assert_eq!(resolve_action(&mut st, key, NONE, || Some(w(900)), |_| false), None);
+        assert_eq!(resolve_action(&mut st, key, || Some(w(900)), |_| false), None);
     }
 }

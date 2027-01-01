@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
 use crate::platform::{self, WindowId};
-use crate::triggers::{Modifier, Modifiers, Trigger};
+use crate::triggers::Trigger;
 
 pub use state::BindingAction;
 use state::HookAction;
@@ -66,14 +66,6 @@ impl HookHandle {
         let Ok(mut state) = state_mut.lock() else { return };
         state.dofus_only = on;
     }
-
-    /// Modifier that turns an account's shortcut into closing its client;
-    /// None turns that off.
-    pub fn set_close_modifier(&self, modifier: Option<Modifier>) {
-        let Some(state_mut) = state::HOOK_STATE.get() else { return };
-        let Ok(mut state) = state_mut.lock() else { return };
-        state.close_modifier = modifier;
-    }
 }
 
 /// Returns the new `cycle_index` after `cycle_hwnds` has been replaced.
@@ -108,30 +100,26 @@ pub fn is_enabled() -> bool {
     state::HOOK_ENABLED.load(Ordering::Relaxed)
 }
 
-/// Runs the binding of `trigger`, pressed with `held`: brings a client
-/// forward or closes it. Returns whether the event must be swallowed;
+/// Runs the binding of `trigger`. Returns whether the event must be swallowed;
 /// false lets it through untouched. Called by the platform hook callbacks:
 /// locks the state, then resolves the trigger against the bindings and the
 /// window in front.
 ///
 /// `repeat`: the autorepeat of a key whose press was handled. It is
 /// swallowed like the press, so the game never sees half a shortcut, but
-/// a close is asked once per press: a second one forces it (`crate::close`).
-pub fn handle(trigger: Trigger, held: Modifiers, repeat: bool) -> bool {
+/// a mode switches once per press.
+pub fn handle(trigger: Trigger, repeat: bool) -> bool {
     let action = state::HOOK_STATE.get().and_then(|m| {
         let mut state = m.lock().ok()?;
         resolve::resolve_action(
             &mut state,
             trigger,
-            held,
             platform::foreground_window,
             platform::is_dofus_window,
         )
     });
     match action {
         Some(HookAction::Focus(window)) => platform::focus_window(window),
-        Some(HookAction::Close(window)) if !repeat => crate::close::request(window),
-        Some(HookAction::Close(_)) => {}
         // Once per press, or holding the key would flicker the mode.
         Some(HookAction::ToggleMove(mode)) if !repeat => crate::movemode::toggle(mode),
         Some(HookAction::ToggleMove(_)) => {}
@@ -146,16 +134,14 @@ pub fn handle(trigger: Trigger, held: Modifiers, repeat: bool) -> bool {
 
 /// Installs the global LL hooks (keyboard + mouse) and returns the handle
 /// the rest of the app uses to drive them. `dofus_only` is the user's
-/// "shortcuts only in Dofus" option, `close_modifier` the one closing a
-/// client. Panics if called twice.
-pub fn install(dofus_only: bool, close_modifier: Option<Modifier>) -> HookHandle {
+/// "shortcuts only in Dofus" option. Panics if called twice.
+pub fn install(dofus_only: bool) -> HookHandle {
     let st = state::HookState {
         bindings: Vec::new(),
         cycle_hwnds: Vec::new(),
         cycle_index: 0,
         cycle_current_hwnd: None,
         dofus_only,
-        close_modifier,
     };
     state::HOOK_STATE
         .set(Mutex::new(st))

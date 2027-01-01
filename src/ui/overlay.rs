@@ -1,5 +1,6 @@
 //! The character overlay drawn with egui (`platform::OVERLAY_IS_EGUI`):
-//! three deferred viewports, the bar, its tooltip and its right-click menu,
+//! four deferred viewports, the bar, its tooltip, its right-click menu and the
+//! colours beside it,
 //! registered by `App` on every root pass while the overlay is on. Model,
 //! geometry, palette and gestures are in `crate::overlay`; the window
 //! plumbing in `platform::overlay`.
@@ -10,7 +11,7 @@
 //! native so that it follows the app's theme.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::{
@@ -21,10 +22,12 @@ use eframe::egui::{emath::TSTransform, LayerId, Order};
 
 use crate::overlay::{
     self, physical, Display, Event, Geometry, Gesture, Hit, Menu, MenuAction, MenuEntry, Shared,
-    State, Tip, DIM_ALPHA, PILL_PAD, TIP_PAD,
+    State, Sub, Tip, PILL_PAD, TIP_PAD,
 };
 use crate::platform::{self, overlay as native};
 use crate::theme::{self, Theme};
+use crate::tint::Chosen;
+use crate::ui::widgets;
 
 /// The interface scale leaves the overlay as it is: it is drawn on a layer of
 /// its own, scaled back, and its windows are sized to match. Sizes handed to
@@ -49,6 +52,10 @@ pub fn register(ctx: &egui::Context, shared: &Shared) {
     let menu = base_builder(overlay::MENU_TITLE).with_inner_size([10.0, 10.0]);
     let s = shared.clone();
     ctx.show_viewport_deferred(overlay::menu_viewport(), menu, move |ui, _| draw_menu(ui, &s));
+
+    let sub = base_builder(overlay::SUB_TITLE).with_inner_size([10.0, 10.0]);
+    let s = shared.clone();
+    ctx.show_viewport_deferred(overlay::sub_viewport(), sub, move |ui, _| draw_sub(ui, &s));
 }
 
 /// Hides the tooltip and the menu: the bar went away under them.
@@ -58,6 +65,7 @@ pub fn close_popups(ctx: &egui::Context, st: &mut State) {
     st.menu = None;
     ctx.send_viewport_cmd_to(overlay::tip_viewport(), ViewportCommand::Visible(false));
     ctx.send_viewport_cmd_to(overlay::menu_viewport(), ViewportCommand::Visible(false));
+    ctx.send_viewport_cmd_to(overlay::sub_viewport(), ViewportCommand::Visible(false));
 }
 
 /// Created hidden: `App` shows the bar once it has been placed, the bar
@@ -89,6 +97,7 @@ fn draw_bar(ui: &mut egui::Ui, shared: &Shared) {
     if st.window.is_none()
         && let Some(window) = native::attach(overlay::OVERLAY_TITLE, false)
     {
+        native::make_fading(window);
         let pos = overlay::place(window, st.saved_pos, physical(size, ppp));
         st.window = Some(window);
         st.sent_size = Some((window_size, ppp));
@@ -101,6 +110,10 @@ fn draw_bar(ui: &mut egui::Ui, shared: &Shared) {
     }
     if st.menu_window.is_none() {
         st.menu_window = native::attach(overlay::MENU_TITLE, true);
+    }
+    // The menu keeps the focus: losing it is what closes both.
+    if st.sub_window.is_none() {
+        st.sub_window = native::attach(overlay::SUB_TITLE, false);
     }
     let Some(window) = st.window else { return };
 
@@ -160,7 +173,13 @@ fn draw_bar(ui: &mut egui::Ui, shared: &Shared) {
         menu.then(|| overlay::menu(&st, hit))
     };
     if let Some(items) = items {
-        open_menu(&ctx, &mut st, window, items, theme, ppp);
+        // Before the menu takes the keyboard: the client is then ready for
+        // what is picked, and is the one to go back to.
+        let selected = match hit {
+            Some(Hit::Slot(i)) if menu => overlay::select(&mut st, i),
+            _ => None,
+        };
+        open_menu(&ctx, &mut st, window, selected, items, theme, ppp);
     }
     let painter = paint_bar(ui, &st, &g, theme, hovered_slot, hover.is_some() || st.gesture.is_some());
     // On the bar's own layer: another one could end up under it.
@@ -174,6 +193,19 @@ fn draw_bar(ui: &mut egui::Ui, shared: &Shared) {
     }
 }
 
+/// The background of one of the overlay's windows, glass rimmed like the
+/// interface. Up to the corners where Windows cuts them round itself; drawn
+/// round elsewhere.
+fn paint_sheet(painter: &egui::Painter, rect: Rect, theme: Theme) {
+    let (top, bottom) = overlay::glass_colors(theme);
+    let radius = if platform::rounds_corners() { 0.0 } else { overlay::RADIUS };
+    painter.add(widgets::gradient(rect, radius, top, bottom));
+    painter.add(widgets::gradient_rim(theme, rect, overlay::RADIUS, RIM, 0.9));
+}
+
+/// Thinner than the interface's: these windows are small.
+const RIM: f32 = 1.75;
+
 fn paint_bar(
     ui: &egui::Ui,
     st: &State,
@@ -183,15 +215,7 @@ fn paint_bar(
     pointer_on_bar: bool,
 ) -> egui::Painter {
     let painter = unscaled_painter(ui, "overlay_bar", g.size());
-    let (fill, border) = overlay::bar_colors(theme);
-    let bar = Rect::from_min_size(Pos2::ZERO, g.size());
-    painter.rect(
-        bar,
-        CornerRadius::same(overlay::BAR_RADIUS),
-        fill,
-        Stroke::new(1.0, border),
-        StrokeKind::Inside,
-    );
+    paint_sheet(&painter, Rect::from_min_size(Pos2::ZERO, g.size()), theme);
 
     let dot = theme::text_tertiary(theme);
     for center in g.grip_dots() {
@@ -203,46 +227,38 @@ fn paint_bar(
     for (i, slot) in st.slots.iter().enumerate() {
         let rect = g.slot(i);
         let on = lit == Some(&slot.key);
-        let radius = CornerRadius::same(overlay::head_radius(g.head));
+        let radius = overlay::head_radius(g.head);
+        let (top, bottom) = overlay::head_colors(theme, slot, on || hovered == Some(i));
+        painter.add(widgets::gradient(rect, f32::from(radius), top, bottom));
         if on {
-            painter.rect(
-                rect,
-                radius,
-                active.gamma_multiply(0.16),
-                Stroke::new(2.0, active),
-                StrokeKind::Inside,
-            );
-        } else if hovered == Some(i) {
-            painter.rect_filled(rect, radius, theme::hover_bg(theme).gamma_multiply(1.5));
+            let rim = Stroke::new(2.0, active);
+            painter.rect_stroke(rect, CornerRadius::same(radius), rim, StrokeKind::Inside);
         }
 
-        let tint = if on || hovered == Some(i) {
-            Color32::WHITE
-        } else {
-            Color32::from_white_alpha(DIM_ALPHA)
-        };
         match (&slot.icon, st.display) {
             (Some(icon), Display::ClassHead) => {
                 let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-                painter.image(icon.id(), rect.shrink(g.head * 0.07), uv, tint);
+                let place = rect.shrink(g.head * 0.07);
+                // Its own shadow, so that it stands in front of its colour.
+                let shadow = place.expand(g.head * 0.015).translate(Vec2::new(0.0, g.head * 0.025));
+                painter.image(icon.id(), shadow, uv, Color32::from_black_alpha(120));
+                painter.image(icon.id(), place, uv, Color32::WHITE);
             }
             _ => {
-                let disc = overlay::initials_disc(theme);
                 let text = theme::text_primary(theme);
-                let (disc, text) = if on || hovered == Some(i) {
-                    (disc, text)
-                } else {
-                    (disc.gamma_multiply(0.6), text.gamma_multiply(0.55))
-                };
-                painter.circle_filled(rect.center(), g.head * 0.4, disc);
+                let text = if on || hovered == Some(i) { text } else { text.gamma_multiply(0.7) };
                 painter.text(
                     rect.center(),
                     Align2::CENTER_CENTER,
                     &slot.initials,
-                    theme::overlay_font(g.head * 0.36),
+                    egui::FontId::proportional(g.head * 0.36),
                     text,
                 );
             }
+        }
+        if slot.main {
+            let radius = (g.head * 0.1).max(3.5);
+            widgets::paint_star(&painter, rect.min + Vec2::splat(radius * 1.45), radius);
         }
     }
 
@@ -250,7 +266,8 @@ fn paint_bar(
     // over the last head.
     let (marks, width) = g.resize_marks();
     let color = if pointer_on_bar { theme::text_primary(theme) } else { active };
-    for stroke in [Stroke::new(width + 2.0, fill), Stroke::new(width, color)] {
+    let edge = overlay::glass_colors(theme).1;
+    for stroke in [Stroke::new(width + 2.0, edge), Stroke::new(width, color)] {
         for segment in marks {
             painter.line_segment(segment, stroke);
         }
@@ -273,7 +290,7 @@ fn paint_open(painter: &egui::Painter, g: &Geometry, theme: Theme, hovered: bool
 
 /// The red button that closes every client.
 fn paint_cross(painter: &egui::Painter, g: &Geometry, hovered: bool) {
-    let square = crate::ui::widgets::paint_close_square(painter, g.close_button(), hovered);
+    let square = widgets::paint_close_square(painter, g.close_button(), hovered);
     paint_picture(painter, "overlay_cross", square, Color32::WHITE);
 }
 
@@ -337,6 +354,9 @@ fn update_tip(
     ctx.request_repaint_of(tip_id);
 }
 
+/// Before the dot that follows the name: as wide as the space after it.
+const TIP_GAP: f32 = 3.0;
+
 struct TipLayout {
     size: Vec2,
     name: Arc<Galley>,
@@ -348,19 +368,19 @@ fn tip_layout(ctx: &egui::Context, tip: &Tip, theme: Theme) -> TipLayout {
     ctx.fonts_mut(|f| {
         let name = f.layout_no_wrap(
             tip.name.clone(),
-            theme::overlay_font(12.5),
+            egui::FontId::proportional(12.5),
             theme::text_primary(theme),
         );
         let detail = tip.detail.as_ref().map(|d| {
-            f.layout_no_wrap(format!("· {d}"), theme::overlay_font(12.0), theme::text_secondary(theme))
+            f.layout_no_wrap(format!("· {d}"), egui::FontId::proportional(12.0), theme::text_secondary(theme))
         });
         let binding = tip.binding.as_ref().map(|b| {
-            f.layout_no_wrap(b.clone(), theme::overlay_mono(11.0), theme::text_secondary(theme))
+            f.layout_no_wrap(b.clone(), egui::FontId::proportional(11.0), theme::text_secondary(theme))
         });
         let mut width = TIP_PAD.x * 2.0 + name.size().x;
         let mut height = name.size().y;
         if let Some(d) = &detail {
-            width += 5.0 + d.size().x;
+                width += TIP_GAP + d.size().x;
         }
         if let Some(b) = &binding {
             width += 8.0 + b.size().x + PILL_PAD.x * 2.0;
@@ -388,14 +408,7 @@ fn draw_tip(ui: &mut egui::Ui, shared: &Shared) {
     let layout = tip_layout(&ctx, &tip, theme);
     let painter = unscaled_painter(ui, "overlay_tip", layout.size);
     let rect = Rect::from_min_size(Pos2::ZERO, layout.size);
-    let (fill, border) = overlay::bar_colors(theme);
-    painter.rect(
-        rect,
-        CornerRadius::same(overlay::TIP_RADIUS),
-        fill,
-        Stroke::new(1.0, border),
-        StrokeKind::Inside,
-    );
+    paint_sheet(&painter, rect, theme);
 
     let mid = rect.center().y;
     let mut x = TIP_PAD.x;
@@ -406,7 +419,7 @@ fn draw_tip(ui: &mut egui::Ui, shared: &Shared) {
     };
     put(layout.name, &mut x);
     if let Some(detail) = layout.detail {
-        x += 5.0;
+        x += TIP_GAP;
         put(detail, &mut x);
     }
     if let Some(binding) = layout.binding {
@@ -419,7 +432,7 @@ fn draw_tip(ui: &mut egui::Ui, shared: &Shared) {
             pill,
             CornerRadius::same(overlay::PILL_RADIUS),
             theme::window_bg(theme),
-            Stroke::new(1.0, border),
+            Stroke::new(1.0, theme::text_tertiary(theme).gamma_multiply(0.5)),
             StrokeKind::Inside,
         );
         let mut px = x + PILL_PAD.x;
@@ -434,8 +447,27 @@ const MENU_PAD: f32 = 5.0;
 const MENU_ROW: f32 = 26.0;
 const MENU_HEADER: f32 = 22.0;
 const MENU_SEPARATOR: f32 = 9.0;
-/// Left of the item labels, after the column of the check dots.
+/// Left of the item labels: after the column of the check dots, or as far as
+/// on their right when nothing is checked.
 const MENU_LABEL_X: f32 = 26.0;
+const MENU_LABEL_X_PLAIN: f32 = MENU_PAD + 10.0;
+/// On the right of a row that opens another menu: its sample and its arrow.
+const MENU_MORE: f32 = 42.0;
+/// The colours outlast the pointer on another row by this much.
+const SUB_LINGERS: Duration = Duration::from_millis(250);
+
+fn menu_label_x(items: &[(MenuEntry, Option<MenuAction>)]) -> f32 {
+    if items.iter().any(|(_, action)| matches!(action, Some(MenuAction::Paint(..)))) {
+        // Wider: the samples are ringed.
+        MENU_LABEL_X + 6.0
+    } else if items.iter().any(|(entry, _)| matches!(entry, MenuEntry::Item { checked: true, .. })) {
+        MENU_LABEL_X
+    } else {
+        MENU_LABEL_X_PLAIN
+    }
+}
+/// How long a client brought forward may still take the focus back.
+const MENU_SETTLES: std::time::Duration = std::time::Duration::from_millis(1500);
 /// Closes a menu that never got the focus, which only a click elsewhere
 /// could otherwise close.
 const MENU_FOCUS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
@@ -457,7 +489,7 @@ fn menu_layout(
         for (entry, action) in items {
             let (height, galley) = match entry {
                 MenuEntry::Header(label) => {
-                    let font = theme::overlay_font(10.5);
+                    let font = egui::FontId::proportional(10.5);
                     (MENU_HEADER, Some(f.layout_no_wrap(label.clone(), font, theme::text_tertiary(theme))))
                 }
                 MenuEntry::Item { label, .. } => {
@@ -466,16 +498,17 @@ fn menu_layout(
                     } else {
                         theme::text_primary(theme)
                     };
-                    (MENU_ROW, Some(f.layout_no_wrap(label.clone(), theme::overlay_font(12.5), color)))
+                    (MENU_ROW, Some(f.layout_no_wrap(label.clone(), egui::FontId::proportional(12.5), color)))
                 }
                 MenuEntry::Separator => (MENU_SEPARATOR, None),
                 MenuEntry::Question(label) => {
-                    let font = theme::overlay_font(12.5);
+                    let font = egui::FontId::proportional(12.5);
                     (MENU_ROW, Some(f.layout_no_wrap(label.clone(), font, theme::text_primary(theme))))
                 }
             };
             if let Some(g) = &galley {
-                widest = widest.max(g.size().x);
+                let more = if matches!(action, Some(MenuAction::Colors(_))) { MENU_MORE } else { 0.0 };
+                widest = widest.max(g.size().x + more);
             }
             rows.push(MenuRow {
                 rect: Rect::from_min_size(Pos2::new(MENU_PAD, y), Vec2::new(0.0, height)),
@@ -483,7 +516,7 @@ fn menu_layout(
             });
             y += height;
         }
-        let width = (MENU_LABEL_X + widest + 18.0 + MENU_PAD * 2.0).max(170.0).ceil();
+        let width = (menu_label_x(items) + widest + MENU_LABEL_X_PLAIN).max(120.0).ceil();
         for row in &mut rows {
             row.rect.set_width(width - MENU_PAD * 2.0);
         }
@@ -497,6 +530,7 @@ fn open_menu(
     ctx: &egui::Context,
     st: &mut State,
     bar: platform::OverlayWindow,
+    selected: Option<platform::WindowId>,
     items: Vec<(MenuEntry, Option<MenuAction>)>,
     theme: Theme,
     ppp: f32,
@@ -515,10 +549,8 @@ fn open_menu(
     ctx.send_viewport_cmd_to(id, ViewportCommand::Visible(true));
     // Opened again over itself: the window to give back is still the one
     // from before the first.
-    let previous = st
-        .menu
-        .as_ref()
-        .and_then(|m| m.previous)
+    let previous = selected
+        .or_else(|| st.menu.as_ref().and_then(|m| m.previous))
         .or_else(platform::foreground_window);
     st.menu = Some(Menu {
         items,
@@ -526,15 +558,65 @@ fn open_menu(
         opened: Instant::now(),
         activated: false,
         focused: false,
+        sub: None,
     });
     ctx.request_repaint_of(id);
+}
+
+/// Opens the colours of `window`'s head beside the `row` of the menu, on the
+/// other side where the screen ends.
+fn open_sub(ctx: &egui::Context, st: &mut State, window: platform::WindowId, row: Rect, theme: Theme) {
+    let items = overlay::color_menu(st, window);
+    let (Some(menu_window), Some(sub_window)) = (st.menu_window, st.sub_window) else { return };
+    let (size, _) = menu_layout(ctx, &items, theme);
+    let ppp = ctx.pixels_per_point() / ctx.zoom_factor();
+    let (w, h) = physical(size, ppp);
+    if let (Some(menu), Some(work)) = (native::rect(menu_window), native::work_area(menu_window)) {
+        let gap = ppp.round() as i32;
+        let x = if menu.2 + gap + w <= work.2 { menu.2 + gap } else { menu.0 - gap - w };
+        let y = menu.1 + ((row.top() - MENU_PAD) * ppp).round() as i32;
+        native::move_to(sub_window, overlay::fit_into(work, (x, y), (w, h)));
+    }
+    let Some(menu) = st.menu.as_mut() else { return };
+    menu.sub = Some(Sub { items, leaving: None });
+    let id = overlay::sub_viewport();
+    ctx.send_viewport_cmd_to(id, ViewportCommand::InnerSize(size / ctx.zoom_factor()));
+    ctx.send_viewport_cmd_to(id, ViewportCommand::Visible(true));
+    ctx.request_repaint_of(id);
+}
+
+fn close_sub(ctx: &egui::Context, st: &mut State) {
+    if let Some(menu) = st.menu.as_mut() {
+        menu.sub = None;
+    }
+    ctx.send_viewport_cmd_to(overlay::sub_viewport(), ViewportCommand::Visible(false));
+}
+
+/// The round sample of a colour, ringed when it is the one in use. None: the
+/// automatic one, a ring in the interface's own.
+fn paint_swatch(painter: &egui::Painter, at: Pos2, color: Option<Chosen>, used: bool, theme: Theme) {
+    match color {
+        Some(color) => {
+            let [r, g, b] = color.rgb();
+            let edge = Stroke::new(1.0, theme::text_tertiary(theme).gamma_multiply(0.6));
+            painter.circle(at, 5.0, Color32::from_rgb(r, g, b), edge);
+        }
+        None => {
+            let rect = Rect::from_center_size(at, Vec2::splat(10.0));
+            painter.add(widgets::gradient_rim(theme, rect, 5.0, 2.5, 1.0));
+        }
+    }
+    if used {
+        painter.circle_stroke(at, 7.5, Stroke::new(1.75, overlay::active_color(theme)));
+    }
 }
 
 /// Hides the menu; `give_back` gets the foreground (a pick, Escape), unless
 /// a click elsewhere already moved it.
 fn close_menu(ctx: &egui::Context, st: &mut State, give_back: Option<platform::WindowId>) {
+    close_sub(ctx, st);
     st.menu = None;
-    ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+    ctx.send_viewport_cmd_to(overlay::menu_viewport(), ViewportCommand::Visible(false));
     overlay::give_back(give_back);
     ctx.request_repaint_of(ViewportId::ROOT);
     ctx.request_repaint_of(overlay::overlay_viewport());
@@ -555,7 +637,18 @@ fn draw_menu(ui: &mut egui::Ui, shared: &Shared) {
         native::activate(menu_window);
     }
     let focused = ctx.input(|i| i.viewport().focused) == Some(true);
-    if !focused && (menu.focused || menu.opened.elapsed() >= MENU_FOCUS_TIMEOUT) {
+    // The click also brought the head's client forward, and a game slow to
+    // react takes the keyboard back once the menu is there. Nobody clicked:
+    // the menu stays, and takes it again.
+    let taken_back = !focused
+        && menu.opened.elapsed() < MENU_SETTLES
+        // None in front: the switch is still under way.
+        && platform::foreground_window().is_none_or(|front| Some(front) == menu.previous)
+        && !native::mouse_down();
+    if taken_back {
+        native::take_focus(menu_window);
+        ctx.request_repaint_after(std::time::Duration::from_millis(30));
+    } else if !focused && (menu.focused || menu.opened.elapsed() >= MENU_FOCUS_TIMEOUT) {
         close_menu(&ctx, &mut st, None);
         return;
     }
@@ -571,27 +664,80 @@ fn draw_menu(ui: &mut egui::Ui, shared: &Shared) {
         return;
     }
 
-    let (size, rows) = menu_layout(&ctx, &menu.items, theme);
-    let painter = unscaled_painter(ui, "overlay_menu", size);
-    let (fill, border) = match theme {
-        Theme::Dark | Theme::Black => (theme::BG_ROW_DARK, theme::BORDER_STRONG_DARK),
-        Theme::Light => (theme::BG_ROW_LIGHT, theme::BORDER_STRONG_LIGHT),
+    let open = menu.sub.is_some();
+    let (on, clicked) = paint_menu(ui, &st, "overlay_menu", &menu.items, open, theme);
+    match on {
+        Some((Some(MenuAction::Colors(window)), row)) => {
+            if !open {
+                open_sub(&ctx, &mut st, window, row, theme);
+            } else if let Some(sub) = st.menu.as_mut().and_then(|m| m.sub.as_mut()) {
+                sub.leaving = None;
+            }
+        }
+        Some((Some(action), _)) if clicked => {
+            let give_back = overlay::pick(&mut st, action, menu.previous);
+            close_menu(&ctx, &mut st, give_back);
+        }
+        Some(_) if open => {
+            let sub = st.menu.as_mut().and_then(|m| m.sub.as_mut());
+            let since = sub.map(|sub| *sub.leaving.get_or_insert_with(Instant::now));
+            if since.is_some_and(|since| since.elapsed() >= SUB_LINGERS) {
+                close_sub(&ctx, &mut st);
+            } else {
+                ctx.request_repaint_after(SUB_LINGERS);
+            }
+        }
+        // Gone to the colours, or elsewhere.
+        None => {
+            if let Some(sub) = st.menu.as_mut().and_then(|m| m.sub.as_mut()) {
+                sub.leaving = None;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The colours, beside the menu.
+fn draw_sub(ui: &mut egui::Ui, shared: &Shared) {
+    let ctx = ui.ctx().clone();
+    let mut st = overlay::lock(shared);
+    let Some(menu) = st.menu.clone() else { return };
+    let Some(sub) = menu.sub else { return };
+    let theme = st.theme();
+    let (on, clicked) = paint_menu(ui, &st, "overlay_sub", &sub.items, false, theme);
+    if let (Some((Some(action), _)), true) = (on, clicked) {
+        let give_back = overlay::pick(&mut st, action, menu.previous);
+        close_menu(&ctx, &mut st, give_back);
+    }
+}
+
+/// Paints `items` as a sheet of their own. Returns the one under the pointer,
+/// with its row, and whether it was clicked. `open`: the colours are beside it.
+fn paint_menu(
+    ui: &egui::Ui,
+    st: &State,
+    name: &'static str,
+    items: &[(MenuEntry, Option<MenuAction>)],
+    open: bool,
+    theme: Theme,
+) -> (Option<(Option<MenuAction>, Rect)>, bool) {
+    let ctx = ui.ctx();
+    let (size, rows) = menu_layout(ctx, items, theme);
+    let painter = unscaled_painter(ui, name, size);
+    let border = match theme {
+        Theme::Dark | Theme::Black => theme::BORDER_STRONG_DARK,
+        Theme::Light => theme::BORDER_STRONG_LIGHT,
     };
-    painter.rect(
-        Rect::from_min_size(Pos2::ZERO, size),
-        CornerRadius::same(8),
-        fill,
-        Stroke::new(1.0, border),
-        StrokeKind::Inside,
-    );
+    paint_sheet(&painter, Rect::from_min_size(Pos2::ZERO, size), theme);
 
     let zoom = ctx.zoom_factor();
     let (hover, clicked) = ctx.input(|i| {
         let hover = i.pointer.hover_pos().map(|p| (p.to_vec2() * zoom).to_pos2());
         (hover, i.pointer.primary_clicked())
     });
-    let mut picked = None;
-    for ((entry, action), row) in menu.items.iter().zip(rows) {
+    let label_x = menu_label_x(items) - MENU_PAD;
+    let mut on = None;
+    for ((entry, action), row) in items.iter().zip(rows) {
         let mid = row.rect.center().y;
         match (entry, row.galley) {
             (MenuEntry::Separator, _) => {
@@ -604,26 +750,42 @@ fn draw_menu(ui: &mut egui::Ui, shared: &Shared) {
             }
             (MenuEntry::Item { checked, .. }, Some(galley)) => {
                 let hovered = hover.is_some_and(|p| row.rect.contains(p));
-                if hovered {
+                let colors = match action {
+                    Some(MenuAction::Colors(window)) => Some(*window),
+                    _ => None,
+                };
+                if hovered || (open && colors.is_some()) {
                     painter.rect_filled(row.rect, CornerRadius::same(5), theme::hover_bg(theme));
+                }
+                if hovered {
                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                    if clicked {
-                        picked = *action;
+                    on = Some((*action, row.rect));
+                }
+                let dot = Pos2::new(row.rect.min.x + 13.0, mid);
+                match action {
+                    Some(MenuAction::Paint(_, color)) => {
+                        paint_swatch(&painter, dot, *color, *checked, theme);
                     }
+                    _ if *checked => {
+                        painter.circle_filled(dot, 3.2, overlay::active_color(theme));
+                    }
+                    _ => {}
                 }
-                if *checked {
-                    let dot = Pos2::new(row.rect.min.x + 13.0, mid);
-                    painter.circle_filled(dot, 3.2, overlay::active_color(theme));
+                let ink = theme::text_primary(theme);
+                if let Some(window) = colors {
+                    // The colour in use, and the arrow of a menu that opens.
+                    let used = st.slots.iter().find(|s| s.window == window).and_then(|s| s.chosen);
+                    let right = row.rect.max.x;
+                    paint_swatch(&painter, Pos2::new(right - 27.0, mid), used, false, theme);
+                    let tip = Pos2::new(right - 8.0, mid);
+                    let arrow = [tip + Vec2::new(-4.5, -4.5), tip, tip + Vec2::new(-4.5, 4.5)];
+                    painter.add(egui::Shape::line(arrow.to_vec(), Stroke::new(2.0, ink)));
                 }
-                let pos = Pos2::new(row.rect.min.x + MENU_LABEL_X - MENU_PAD, mid - galley.size().y / 2.0);
+                let pos = Pos2::new(row.rect.min.x + label_x, mid - galley.size().y / 2.0);
                 painter.galley(pos, galley, Color32::PLACEHOLDER);
             }
             _ => {}
         }
     }
-
-    if let Some(action) = picked {
-        let give_back = overlay::pick(&mut st, action, menu.previous);
-        close_menu(&ctx, &mut st, give_back);
-    }
+    (on, clicked)
 }
