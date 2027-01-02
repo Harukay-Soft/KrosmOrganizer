@@ -45,6 +45,7 @@ while time.time() < end:
     for i in range(1, m + 1): go(pos[0] + (to[0] - pos[0]) * i / m, pos[1] + (to[1] - pos[1]) * i / m)
     pos = to; time.sleep(random.choice([0, 0, .05, .15, .4]))
 show('end'); weight(); print('moves', n, 'alive', app.poll() is None); app.kill()
+print('frames', (d / 'frames.txt').read_text())
 for f in sorted((d / 'sauts').glob('*.txt')) if (d / 'sauts').exists() else []: print('==', f.name); print(f.read_text())
 from PIL import Image
 for f in sorted((d / 'sauts').glob('*.png'))[:3] if (d / 'sauts').exists() else []:

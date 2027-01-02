@@ -37,6 +37,14 @@ struct Shot {
 }
 
 pub fn spawn(hwnd: isize) {
+    // How many pictures the app draws, second by second.
+    std::thread::spawn(|| loop {
+        std::thread::sleep(Duration::from_secs(1));
+        if let Some(path) = std::env::current_exe().ok().map(|exe| exe.with_file_name("frames.txt")) {
+            let file = std::fs::OpenOptions::new().create(true).append(true).open(path);
+            let _ = file.and_then(|mut file| write!(file, "{} ", FRAMES.swap(0, Relaxed)));
+        }
+    });
     let _ = std::thread::Builder::new().name("krosm-blackbox".into()).spawn(move || run(hwnd));
 }
 
