@@ -15,7 +15,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: directx, ref: v1.2.1, tabs: 1, patch: trial }
+          - { name: A, ref: v1.2.1, tabs: 1, patch: trialA }
+          - { name: B, ref: v1.2.1, tabs: 1, patch: trialB }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
@@ -34,11 +35,11 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           mkdir ../run
           Copy-Item target/release/krosmorganizer.exe ../run/app.exe
-          Copy-Item target/release/krosmorganizer.exe ../KrosmOrganizer-essai-DirectX.exe
+          Copy-Item target/release/krosmorganizer.exe ../KrosmOrganizer-test-${{ matrix.name }}.exe
           Copy-Item ../fake.exe "../run/Dofus Retro.exe"
       # The machine has no graphics card: OpenGL drawn by the processor.
       - name: OpenGL
-        if: ${{ !matrix.patch }}
+        if: ${{ matrix.name == 'A' }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -57,5 +58,5 @@ jobs:
           python -u lab/drive.py run 30 1
       - uses: actions/upload-artifact@v7
         with:
-          name: KrosmOrganizer-essai-DirectX
-          path: KrosmOrganizer-essai-DirectX.exe
+          name: KrosmOrganizer-test-${{ matrix.name }}
+          path: KrosmOrganizer-test-${{ matrix.name }}.exe

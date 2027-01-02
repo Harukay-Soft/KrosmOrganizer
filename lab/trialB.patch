@@ -777,7 +777,7 @@ index fd3db82..adecf6e 100644
  # n'existent que dans les polices emoji embarquées, que default_fonts n'inclut
  # pas : sans cette feature, tofu à l'écran.
 diff --git a/src/app.rs b/src/app.rs
-index 50dc417..a090835 100644
+index 50dc417..8f5b8bc 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -2180,7 +2180,9 @@ impl eframe::App for App {
@@ -786,7 +786,7 @@ index 50dc417..a090835 100644
  
 -    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
 +    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-+        let how = if frame.wgpu_render_state().is_some() { "TEST DirectX" } else { "TEST OpenGL" };
++        let how = if frame.wgpu_render_state().is_some() { "TEST B" } else { "TEST B (OpenGL)" };
 +        ui.ctx().debug_painter().text(egui::pos2(330.0, 3.0), egui::Align2::CENTER_TOP, how, egui::FontId::proportional(10.0), egui::Color32::YELLOW);
          let ctx = ui.ctx().clone();
          let ctx = &ctx;
@@ -905,3 +905,22 @@ index de5988c..acbd5f6 100644
  fn decode_window_icon() -> egui::IconData {
      let img = image::load_from_memory(platform::WINDOW_ICON_PNG).expect("decode the window icon");
      let side = platform::WINDOW_ICON_SIZE;
+diff --git a/src/theme.rs b/src/theme.rs
+index f2535d2..352d1bb 100644
+--- a/src/theme.rs
++++ b/src/theme.rs
+@@ -74,10 +74,10 @@ pub fn install_fonts(ctx: &egui::Context) {
+     fonts.families.entry(FontFamily::Proportional).or_default().push("Hack".into());
+     ctx.set_fonts(fonts);
+     ctx.all_styles_mut(|style| {
+-        // egui waits half a second from the mouse's last move, however small:
+-        // a hand that never quite rests would wait for seconds.
+-        style.interaction.tooltip_delay = 0.12;
+-        style.interaction.show_tooltips_only_when_still = false;
++        // Only for a mouse at rest: any sooner, a hand that merely slows down
++        // over a button makes one flash by.
++        style.interaction.tooltip_delay = 0.5;
++        style.interaction.show_tooltips_only_when_still = true;
+         // None while the mouse travels: from one button to the next, they would
+         // come and go all the way.
+         style.interaction.tooltip_grace_time = 0.0;
