@@ -1,0 +1,61 @@
+name: lab
+
+# Trial branch only: looks for a picture out of place on a real Windows.
+on:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  hunt:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: v1.1.1, ref: v1.1.1, tabs: 0 }
+          - { name: v1.2.0, ref: v1.2.0, tabs: 1 }
+          - { name: v1.2.1, ref: v1.2.1, tabs: 1 }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+          path: app
+      - name: Build
+        shell: pwsh
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+        run: |
+          python lab/apply.py app
+          cd app
+          cargo build --release --locked
+          if ($LASTEXITCODE) { exit 1 }
+          mkdir ../run
+          Copy-Item target/release/krosmorganizer.exe ../run/app.exe
+      # The machine has no graphics card: OpenGL drawn by the processor.
+      - name: OpenGL
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download -R pal1000/mesa-dist-win -p "*release-msvc.7z" -D mesa
+          7z x (Get-ChildItem mesa/*.7z)[0].FullName -omesa/out x64/opengl32.dll x64/libgallium_wgl.dll | Out-Null
+          Copy-Item mesa/out/x64/*.dll run/
+          Get-ChildItem run
+      - name: Hunt
+        shell: pwsh
+        run: |
+          [Environment]::OSVersion.VersionString
+          pip install -q pillow
+          python lab/drive.py run 330 ${{ matrix.tabs }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lab-${{ matrix.name }}
+          path: |
+            run/*.png
+            run/sauts
