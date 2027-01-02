@@ -30,7 +30,6 @@ static MAIN_HWND: OnceLock<MainWindow> = OnceLock::new();
 
 pub fn register_main_window(window: MainWindow) {
     let _ = MAIN_HWND.set(window);
-    super::round_corners(window.hwnd());
     super::placement::watch(window.hwnd());
 }
 

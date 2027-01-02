@@ -135,8 +135,8 @@ pub fn draw(ctx: &egui::Context, app: &mut App) {
     );
     // As tall as what the tab holds; its top and its tabs stay in place.
     let content = ctx.data(|d| d.get_temp::<f32>(tab_id(app.settings_tab())));
-    let fitted = content.map_or(card_size.y, |h| (h + CHROME).min(card_size.y));
-    let height = motion::glide(ctx, egui::Id::unique("settings_card"), fitted, still);
+    // At once: a card that grows cuts the end of its new content on the way.
+    let height = content.map_or(card_size.y, |h| (h + CHROME).min(card_size.y));
     let card_rect = egui::Rect::from_min_size(
         egui::Rect::from_center_size(screen_rect.center(), card_size).min,
         egui::vec2(card_size.x, height),
@@ -165,6 +165,9 @@ pub fn draw(ctx: &egui::Context, app: &mut App) {
                         clicks.close |= close;
                         if let Some(tab) = tab {
                             app.set_settings_tab(tab);
+                            // This pass has the card and the tabs of the one before:
+                            // it only measures, and the next one is painted.
+                            ctx.request_discard("another tab");
                         }
                         ui.add_space(18.0);
                         let tab = app.settings_tab();
@@ -172,8 +175,7 @@ pub fn draw(ctx: &egui::Context, app: &mut App) {
                             .id_salt(tab as u8)
                             .max_height(ui.available_height())
                             .auto_shrink([false, false])
-                            // Not for the time the card takes to grow.
-                            .scroll_bar_visibility(if fitted < full_height {
+                            .scroll_bar_visibility(if height < full_height {
                                 egui::scroll_area::ScrollBarVisibility::AlwaysHidden
                             } else {
                                 egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded

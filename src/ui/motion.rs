@@ -18,6 +18,8 @@ const TURN: f64 = 0.6;
 const FROM_SCALE: f32 = 0.96;
 /// How far a tab's content comes from.
 const TAB_SLIDE: f32 = 18.0;
+/// Opacity a tab's content starts at.
+const FROM_OPACITY: f32 = 0.75;
 
 /// The user's "disable animations" option.
 static OFF: AtomicBool = AtomicBool::new(false);
@@ -115,8 +117,9 @@ struct Arrival {
     side: f32,
 }
 
-/// Lays `add` out as the content of tab number `tab`, which fades in from the
+/// Lays `add` out as the content of tab number `tab`, which slides in from the
 /// side its button is on when it has just replaced another. Not when `still`.
+/// It starts nearly whole: from nothing, every change of tab blinks.
 pub fn tab<R>(
     ui: &mut egui::Ui,
     id: Id,
@@ -139,7 +142,7 @@ pub fn tab<R>(
     }
     ui.ctx().request_repaint();
     let t = easing::cubic_out(age / time);
-    ui.multiply_opacity(t);
+    ui.multiply_opacity(egui::lerp(FROM_OPACITY..=1.0, t));
     let aside = Vec2::new(TAB_SLIDE * arrival.side * (1.0 - t), 0.0);
     ui.with_visual_transform(TSTransform::from_translation(aside), add).inner
 }

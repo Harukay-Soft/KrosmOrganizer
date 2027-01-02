@@ -345,6 +345,8 @@ pub struct App {
     /// When the last resize was asked, and how often for the same height.
     resize_asked_at: f64,
     resize_tries: u8,
+    /// The content is taller than the screen.
+    list_scrolls: bool,
     /// Height of the main screen's content, measured by the last pass.
     content_height: f32,
     last_synced_zoom: f32,
@@ -644,6 +646,7 @@ impl App {
             ui_scale,
             resize_asked_at: 0.0,
             resize_tries: 0,
+            list_scrolls: false,
             content_height: 0.0,
             last_synced_zoom: 0.0,
         }
@@ -1481,6 +1484,11 @@ impl App {
         }
     }
 
+    /// Whether the list is taller than the screen lets the window be.
+    pub fn list_scrolls(&self) -> bool {
+        self.list_scrolls
+    }
+
     /// Height of the main screen's content, without the room left in it.
     pub fn content_height(&self) -> f32 {
         self.content_height
@@ -1489,6 +1497,9 @@ impl App {
     pub fn set_content_height(&mut self, ctx: &egui::Context, height: f32) {
         if (self.content_height - height).abs() > 0.5 {
             self.content_height = height;
+            // The room left was worked out from the height before: what is under
+            // the list would be seen too low, then come back.
+            ctx.request_discard("another height");
             ctx.request_repaint();
         }
     }
@@ -2075,6 +2086,7 @@ impl App {
             .main_window
             .and_then(platform::placement::work_height)
             .map_or(800.0, |px| px as f32 / ppp);
+        self.list_scrolls = TITLE_BAR + self.content_height > screen + 0.5;
         let desired = desired.max(MIN_HEIGHT).min(screen);
         // Narrower than usual on a screen that can't hold the full width.
         let width = self

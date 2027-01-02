@@ -55,7 +55,15 @@ pub fn draw(ui: &mut egui::Ui, app: &mut App) {
             Frame::new().inner_margin(Margin { left: 12, right: 12 - BAR_ROOM, top: 12, bottom: 12 }),
         )
         .show(ui, |ui| {
-            let scroll = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let scroll = egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .scroll_bar_visibility(if app.list_scrolls() {
+                    egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+                } else {
+                    // About to grow with the list, the window needs none.
+                    egui::scroll_area::ScrollBarVisibility::AlwaysHidden
+                })
+                .show(ui, |ui| {
                 ui.set_max_width(ui.available_width() - f32::from(BAR_ROOM));
                 super::update::draw_banner(ui, app);
                 draw_summary(ui, theme, ordered.len(), || app.refresh_list());
@@ -673,7 +681,7 @@ fn draw_account_row(
         let lit = motion::toggle(ui.ctx(), id.with(kind as u8), on);
         widgets::paint_notice(ui, theme, kind_picture(kind), rect, lit, !for_all, hovered);
         if hovered {
-            hovered_notice = Some((kind, on, !for_all));
+            hovered_notice = Some((rect, kind, on, !for_all));
         }
     }
     // Painted before any early return, so that it never vanishes while the
@@ -689,39 +697,39 @@ fn draw_account_row(
         widgets::paint_invite(ui, theme, &t!("main.invite"), rect, hovered);
         hovered
     });
-    if cut_name.is_some_and(|rect| row_resp.hovered() && ui.rect_contains_pointer(rect)) {
-        row_resp.clone().on_hover_text_at_pointer(&w.slot_key);
+    let under_pointer =
+        |rect: &egui::Rect| row_resp.hovered() && ui.rect_contains_pointer(*rect);
+    if let Some(name) = cut_name.filter(under_pointer) {
+        widgets::tip(&row_resp, name, &w.slot_key);
     }
-    if star_rect.is_some_and(|rect| row_resp.hovered() && ui.rect_contains_pointer(rect)) {
-        row_resp.clone().on_hover_text_at_pointer(t!("main_character.section"));
+    if let Some(star) = star_rect.filter(under_pointer) {
+        widgets::tip(&row_resp, star, &t!("main_character.section"));
     }
     if on_cross {
-        row_resp.clone().on_hover_text_at_pointer(t!("main.close_one", name = w.slot_key.as_str()));
+        widgets::tip(&row_resp, cross, &t!("main.close_one", name = w.slot_key.as_str()));
         return row_resp.clicked().then_some(RowAction::CloseClicked { hwnd: w.hwnd });
     }
-    if invite_hovered {
+    if let Some(invite) = invite_rect.filter(|_| invite_hovered) {
         let name = w.slot_key.as_str();
         let hint = match app.main_character().filter(|_| app.inviter().is_some()) {
             Some(main) => t!("main.invite_hint_main", name = name, main = main),
             None => t!("main.invite_hint", name = name),
         };
-        row_resp.clone().on_hover_text_at_pointer(hint);
+        widgets::tip(&row_resp, invite, &hint);
         return row_resp
             .clicked()
             .then(|| RowAction::InviteClicked { slot: w.slot_key.clone() });
     }
-    if let Some((kind, on, off_for_all)) = hovered_notice {
-        row_resp
-            .clone()
-            .on_hover_text_at_pointer(notice_tooltip(kind, on, off_for_all));
+    if let Some((rect, kind, on, off_for_all)) = hovered_notice {
+        widgets::tip(&row_resp, rect, &notice_tooltip(kind, on, off_for_all));
         if row_resp.clicked() {
             return Some(RowAction::NoticeClicked { slot: w.slot_key.clone(), kind });
         }
         return None;
     }
 
-    if mount_hovered {
-        row_resp.clone().on_hover_text_at_pointer(t!("main.mount"));
+    if let Some(mount) = mount_rect.filter(|_| mount_hovered) {
+        widgets::tip(&row_resp, mount, &t!("main.mount"));
         return row_resp
             .clicked()
             .then(|| RowAction::MountClicked { slot: w.slot_key.clone(), hwnd: w.hwnd });
@@ -732,7 +740,7 @@ fn draw_account_row(
     if let Some(head) = head_resp {
         let on_head = clicked_at.is_some_and(|p| head.rect.contains(p));
         if row_resp.hovered() && ui.rect_contains_pointer(head.rect) {
-            row_resp.clone().on_hover_text_at_pointer(t!("main.pick_class"));
+            widgets::tip(&row_resp, head.rect, &t!("main.pick_class"));
         }
         if let Some(picked) = head_picker(&head, app, on_head) {
             return Some(RowAction::HeadPicked { slot: w.slot_key.clone(), head: picked });
@@ -1001,7 +1009,7 @@ fn draw_main_character(
     let on_pill = resp.clicked()
         && resp.interact_pointer_pos().zip(pill_rect).is_some_and(|(p, r)| r.contains(p));
     if !over_pill {
-        resp.clone().on_hover_text_at_pointer(t!("main_character.pick"));
+        widgets::tip(&resp, rect, &t!("main_character.pick"));
     }
     if on_pill {
         app.bind_target(BindingTarget::Main);

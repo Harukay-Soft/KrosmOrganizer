@@ -78,8 +78,9 @@ pub fn install_fonts(ctx: &egui::Context) {
         // a hand that never quite rests would wait for seconds.
         style.interaction.tooltip_delay = 0.12;
         style.interaction.show_tooltips_only_when_still = false;
-        // From one button to the next, the next one's shows at once.
-        style.interaction.tooltip_grace_time = 0.4;
+        // None while the mouse travels: from one button to the next, they would
+        // come and go all the way.
+        style.interaction.tooltip_grace_time = 0.0;
         style.text_styles = [
             (TextStyle::Small, FontId::proportional(11.0)),
             (TextStyle::Body, FontId::proportional(15.0)),
@@ -149,6 +150,12 @@ pub fn apply(ctx: &egui::Context, theme: Theme) {
         widget.bg_fill = color;
         widget.weak_bg_fill = color;
     }
+    // One thickness in every state: egui counts the rim in a button's size, and
+    // the ones around it would move as the pointer passes.
+    let rim = visuals.widgets.inactive.bg_stroke.width;
+    visuals.widgets.hovered.bg_stroke.width = rim;
+    visuals.widgets.active.bg_stroke.width = rim;
+    visuals.widgets.open.bg_stroke.width = rim;
     let round = egui::CornerRadius::same(9);
     visuals.widgets.noninteractive.corner_radius = round;
     visuals.widgets.inactive.corner_radius = round;

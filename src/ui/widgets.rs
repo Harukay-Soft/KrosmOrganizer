@@ -737,6 +737,17 @@ pub fn even_columns(
     }
 }
 
+/// The tip of the part of `response` at `rect`. It stays under that part: one
+/// that follows the pointer slides, and jumps from side to side near an edge.
+pub fn tip(response: &egui::Response, rect: egui::Rect, text: &str) {
+    let mut part = response.clone();
+    // One tip for each part, placed anew.
+    part.id = part.id.with(text);
+    let mut tip = egui::Tooltip::for_enabled(&part);
+    tip.popup = tip.popup.anchor(rect);
+    tip.show(|ui| ui.label(text));
+}
+
 /// Paints the picture `name` into `rect`, faded by `opacity`. It is a vector
 /// drawing, rasterised at the exact size it shows on this screen.
 pub fn paint_glyph(ui: &egui::Ui, name: &str, rect: egui::Rect, opacity: f32) {
