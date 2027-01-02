@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: directx, ref: v1.2.1, tabs: 1, patch: directx }
+          - { name: directx, ref: v1.2.1, tabs: 1, patch: trial }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
@@ -25,17 +25,16 @@ jobs:
       - name: Build
         shell: pwsh
         env:
-          CARGO_PROFILE_RELEASE_LTO: "off"
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+          CARGO_TERM_COLOR: never
         run: |
           if ("${{ matrix.patch }}") { git -C app apply --whitespace=nowarn ../lab/${{ matrix.patch }}.patch; if ($LASTEXITCODE) { exit 1 } }
-          python lab/apply.py app
           gcc -O1 -mwindows lab/fake.c -o fake.exe -lgdi32
           cd app
           cargo build --release --locked
           if ($LASTEXITCODE) { exit 1 }
           mkdir ../run
           Copy-Item target/release/krosmorganizer.exe ../run/app.exe
+          Copy-Item target/release/krosmorganizer.exe ../KrosmOrganizer-essai-DirectX.exe
           Copy-Item ../fake.exe "../run/Dofus Retro.exe"
       # The machine has no graphics card: OpenGL drawn by the processor.
       - name: OpenGL
@@ -54,11 +53,9 @@ jobs:
           [Environment]::OSVersion.VersionString
           pip install -q pillow
           Get-ChildItem run
-          python -u lab/cost.py run
+          New-Item run/frames.txt | Out-Null
+          python -u lab/drive.py run 30 1
       - uses: actions/upload-artifact@v7
-        if: always()
         with:
-          name: lab-${{ matrix.name }}
-          path: |
-            run/*.png
-            run/sauts
+          name: KrosmOrganizer-essai-DirectX
+          path: KrosmOrganizer-essai-DirectX.exe
