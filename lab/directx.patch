@@ -776,8 +776,21 @@ index fd3db82..adecf6e 100644
  # Les glyphes refresh (U+27F3), warning (U+26A0) et dossier (U+1F4C1) de l'UI
  # n'existent que dans les polices emoji embarquées, que default_fonts n'inclut
  # pas : sans cette feature, tofu à l'écran.
+diff --git a/src/config.rs b/src/config.rs
+index 6d965ae..21d99ad 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -144,7 +144,7 @@ pub struct StoredConfig {
+ pub const UI_SCALE_MIN: u32 = 50;
+ pub const UI_SCALE_MAX: u32 = 175;
+ pub const UI_SCALE_STEP: u32 = 25;
+-const UI_SCALE_DEFAULT: u32 = 125;
++pub const UI_SCALE_DEFAULT: u32 = 125;
+ 
+ /// What egui enlarges the interface by: a tenth less than the kept scale
+ /// says, which was found too large. The kept values stay those of earlier
 diff --git a/src/main.rs b/src/main.rs
-index de5988c..3a397ae 100644
+index de5988c..acbd5f6 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -24,7 +24,9 @@ mod turn;
@@ -790,7 +803,15 @@ index de5988c..3a397ae 100644
  use std::sync::{Arc, OnceLock};
  use std::time::Duration;
  
-@@ -64,17 +66,27 @@ fn main() -> eframe::Result<()> {
+@@ -57,24 +59,34 @@ fn main() -> eframe::Result<()> {
+     let icon_data = decode_window_icon();
+ 
+     let viewport = egui::ViewportBuilder::default()
+-        .with_inner_size([ui::WINDOW_WIDTH, 280.0])
++        .with_inner_size(first_size())
+         .with_resizable(false)
+         .with_decorations(false)
+         .with_transparent(true)
          .with_icon(Arc::new(icon_data))
          .with_title("KrosmOrganizer");
  
@@ -828,10 +849,19 @@ index de5988c..3a397ae 100644
      if let Some(exe) = RELAUNCH.get() {
          single_instance::release();
          platform::relaunch(exe);
-@@ -82,6 +94,31 @@ fn main() -> eframe::Result<()> {
+@@ -82,6 +94,40 @@ fn main() -> eframe::Result<()> {
      result
  }
  
++/// The size the window ends up with, for the usual screen: opened smaller, it
++/// would be seen growing.
++fn first_size() -> egui::Vec2 {
++    let stored = config::default_path().and_then(|path| config::load(&path));
++    let scale = stored.map_or(config::UI_SCALE_DEFAULT, |c| config::valid_ui_scale(c.ui_scale));
++    let height = ui::header::HEIGHT + ui::settings::CARD_HEIGHT + 20.0;
++    egui::vec2(ui::WINDOW_WIDTH, height) * config::zoom(scale)
++}
++
 +/// Whether the app is yet to be created.
 +fn unstarted(instance: &Cell<Option<single_instance::SingleInstanceGuard>>) -> bool {
 +    let guard = instance.take();

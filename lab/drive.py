@@ -46,3 +46,7 @@ while time.time() < end:
     pos = to; time.sleep(random.choice([0, 0, .05, .15, .4]))
 show('end'); weight(); print('moves', n, 'alive', app.poll() is None); app.kill()
 for f in sorted((d / 'sauts').glob('*.txt')) if (d / 'sauts').exists() else []: print('==', f.name); print(f.read_text())
+from PIL import Image
+for f in sorted((d / 'sauts').glob('*.png'))[:3] if (d / 'sauts').exists() else []:
+    b = io.BytesIO(); Image.open(f).save(b, 'JPEG', quality=70); t = base64.b64encode(b.getvalue()).decode()
+    for i in range(0, len(t), 4000): print('IMG', f.stem, t[i:i + 4000])
