@@ -776,6 +776,27 @@ index fd3db82..adecf6e 100644
  # Les glyphes refresh (U+27F3), warning (U+26A0) et dossier (U+1F4C1) de l'UI
  # n'existent que dans les polices emoji embarquées, que default_fonts n'inclut
  # pas : sans cette feature, tofu à l'écran.
+diff --git a/src/app.rs b/src/app.rs
+index 50dc417..15f3a6d 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -630,7 +630,7 @@ impl App {
+             mode_delay_ms,
+             mode_watch: Default::default(),
+             main_character,
+-            launch_pending: activate_on_launch,
++            launch_pending: activate_on_launch || crate::graphics::has_arg(crate::graphics::ACTIVE_ARG),
+             taskbar_stale: false,
+             taskbar_order: Vec::new(),
+             toast: None,
+@@ -2243,6 +2243,7 @@ impl eframe::App for App {
+     }
+ 
+     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
++        crate::graphics::set_was_active(self.is_active);
+         platform::restore_foreground_lock();
+         let snap = self.windows.load();
+         platform::restore_titles(snap.accounts.iter().map(|w| w.hwnd));
 diff --git a/src/config.rs b/src/config.rs
 index 6d965ae..21d99ad 100644
 --- a/src/config.rs
@@ -789,11 +810,125 @@ index 6d965ae..21d99ad 100644
  
  /// What egui enlarges the interface by: a tenth less than the kept scale
  /// says, which was found too large. The kept values stay those of earlier
+diff --git a/src/graphics.rs b/src/graphics.rs
+new file mode 100644
+index 0000000..5c74736
+--- /dev/null
++++ b/src/graphics.rs
+@@ -0,0 +1,100 @@
++//! How the windows are drawn: Direct3D 12, or OpenGL on the computers that
++//! have none.
++//!
++//! A graphics card can go away under a running app: its driver is updated, or
++//! crashes and is restarted by Windows. OpenGL hides most of it; with Direct3D
++//! nothing would ever be drawn again, so the app starts itself anew.
++
++use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
++use std::time::{Duration, Instant};
++
++use crate::platform::{self, single_instance};
++
++/// Given to the app started anew: it was active.
++pub const ACTIVE_ARG: &str = "--active";
++/// Given to it when Direct3D was lost right after a start: do without.
++const OPENGL_ARG: &str = "--opengl";
++/// Lost sooner than this after a start, Direct3D is taken for unusable.
++const TOO_SOON: Duration = Duration::from_secs(60);
++/// What the app gets to close by itself: it gives the game windows their
++/// titles back.
++const TIME_TO_CLOSE: Duration = Duration::from_secs(3);
++
++static LOST: AtomicBool = AtomicBool::new(false);
++static WAS_ACTIVE: AtomicBool = AtomicBool::new(false);
++
++pub fn set_was_active(active: bool) {
++    WAS_ACTIVE.store(active, Relaxed);
++}
++
++pub fn has_arg(arg: &str) -> bool {
++    std::env::args().any(|a| a == arg)
++}
++
++pub fn without_direct3d() -> bool {
++    has_arg(OPENGL_ARG)
++}
++
++/// Starts the app anew when `cc`'s graphics card goes away.
++pub fn watch(cc: &eframe::CreationContext<'_>) {
++    let Some(state) = &cc.wgpu_render_state else { return };
++    let started = Instant::now();
++    state.device.set_device_lost_callback(move |reason, _| {
++        // Also called when the app closes, for a reason of its own.
++        if reason != wgpu::DeviceLostReason::Unknown || LOST.swap(true, Relaxed) {
++            return;
++        }
++        // Not from here: this runs in the middle of a picture.
++        std::thread::spawn(move || {
++            platform::close_main_window();
++            std::thread::sleep(TIME_TO_CLOSE);
++            start_anew(started.elapsed() < TOO_SOON + TIME_TO_CLOSE);
++            std::process::exit(0);
++        });
++    });
++    STARTED.get_or_init(|| started);
++}
++
++static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
++
++/// Called as the app leaves: starts it anew if that is why.
++pub fn finish() {
++    if LOST.load(Relaxed) {
++        start_anew(STARTED.get().is_some_and(|at| at.elapsed() < TOO_SOON));
++    }
++}
++
++fn start_anew(too_soon: bool) {
++    static ONCE: AtomicBool = AtomicBool::new(false);
++    if ONCE.swap(true, Relaxed) {
++        return;
++    }
++    let Ok(exe) = std::env::current_exe() else { return };
++    let mut args = Vec::new();
++    if WAS_ACTIVE.load(Relaxed) {
++        args.push(ACTIVE_ARG);
++    }
++    if too_soon || without_direct3d() {
++        args.push(OPENGL_ARG);
++    }
++    single_instance::release();
++    platform::relaunch(&exe, &args);
++}
++
++/// Direct3D 12, presented by way of DirectComposition: what Windows' own
++/// interface does, and the only way to a transparent window (the overlay's).
++/// Windows never shows a picture before it is finished, which happened with
++/// NVIDIA's OpenGL on Windows 11.
++pub fn direct3d() -> eframe::egui_wgpu::WgpuConfiguration {
++    use eframe::egui_wgpu::{SurfaceConfig, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
++    let mut setup = WgpuSetupCreateNew::without_display_handle();
++    setup.instance_descriptor.backends = wgpu::Backends::DX12;
++    setup.instance_descriptor.backend_options.dx12.presentation_system =
++        wgpu::Dx12SwapchainKind::DxgiFromVisual;
++    // The interface is light: the card that saves power will do.
++    setup.power_preference = wgpu::PowerPreference::LowPower;
++    WgpuConfiguration {
++        wgpu_setup: WgpuSetup::CreateNew(setup),
++        ..WgpuConfiguration::default().with_surface_config(SurfaceConfig::LOW_LATENCY)
++    }
++}
 diff --git a/src/main.rs b/src/main.rs
-index de5988c..acbd5f6 100644
+index de5988c..3c4cf91 100644
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -24,7 +24,9 @@ mod turn;
+@@ -10,6 +10,7 @@ mod close;
+ mod config;
+ mod confirm;
+ mod dofus;
++mod graphics;
+ mod hooks;
+ mod i18n;
+ mod movemode;
+@@ -24,7 +25,9 @@ mod turn;
  mod ui;
  mod update;
  
@@ -803,7 +938,7 @@ index de5988c..acbd5f6 100644
  use std::sync::{Arc, OnceLock};
  use std::time::Duration;
  
-@@ -57,24 +59,34 @@ fn main() -> eframe::Result<()> {
+@@ -57,31 +60,65 @@ fn main() -> eframe::Result<()> {
      let icon_data = decode_window_icon();
  
      let viewport = egui::ViewportBuilder::default()
@@ -826,15 +961,24 @@ index de5988c..acbd5f6 100644
 +            viewport: viewport.clone(),
 +            centered: true,
 +            renderer,
-+            wgpu_options: direct3d(),
++            wgpu_options: graphics::direct3d(),
 +            ..Default::default()
 +        };
 +        let instance = instance.clone();
 +        let create: eframe::AppCreator<'_> = Box::new(move |cc| {
 +            let instance = instance.take().ok_or("already started")?;
++            graphics::watch(cc);
 +            Ok(Box::new(app::App::new(cc, instance)))
 +        });
 +        eframe::run_native("KrosmOrganizer", options, create)
++    };
++    let result = if graphics::without_direct3d() {
++        run(eframe::Renderer::Glow)
++    } else {
++        match run(eframe::Renderer::Wgpu) {
++            Err(_) if unstarted(&instance) => run(eframe::Renderer::Glow),
++            result => result,
++        }
      };
 -
 -    let result = eframe::run_native(
@@ -842,14 +986,13 @@ index de5988c..acbd5f6 100644
 -        options,
 -        Box::new(move |cc| Ok(Box::new(app::App::new(cc, instance)))),
 -    );
-+    let mut result = run(eframe::Renderer::Wgpu);
-+    if result.is_err() && unstarted(&instance) {
-+        result = run(eframe::Renderer::Glow);
-+    }
      if let Some(exe) = RELAUNCH.get() {
          single_instance::release();
-         platform::relaunch(exe);
-@@ -82,6 +94,40 @@ fn main() -> eframe::Result<()> {
+-        platform::relaunch(exe);
++        platform::relaunch(exe, &[]);
++    } else {
++        graphics::finish();
+     }
      result
  }
  
@@ -870,23 +1013,40 @@ index de5988c..acbd5f6 100644
 +    waiting
 +}
 +
-+/// Direct3D 12, presented by way of DirectComposition: what Windows' own
-+/// interface does, and the only way to a transparent window (the overlay's).
-+/// NVIDIA's OpenGL now and then shows a window out of place on Windows 11.
-+fn direct3d() -> eframe::egui_wgpu::WgpuConfiguration {
-+    use eframe::egui_wgpu::{SurfaceConfig, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
-+    let mut setup = WgpuSetupCreateNew::without_display_handle();
-+    setup.instance_descriptor.backends = wgpu::Backends::DX12;
-+    setup.instance_descriptor.backend_options.dx12.presentation_system =
-+        wgpu::Dx12SwapchainKind::DxgiFromVisual;
-+    // The interface is light: the card that saves power will do.
-+    setup.power_preference = wgpu::PowerPreference::LowPower;
-+    WgpuConfiguration {
-+        wgpu_setup: WgpuSetup::CreateNew(setup),
-+        ..WgpuConfiguration::default().with_surface_config(SurfaceConfig::LOW_LATENCY)
-+    }
-+}
-+
  fn decode_window_icon() -> egui::IconData {
      let img = image::load_from_memory(platform::WINDOW_ICON_PNG).expect("decode the window icon");
      let side = platform::WINDOW_ICON_SIZE;
+diff --git a/src/platform/win32/install.rs b/src/platform/win32/install.rs
+index 112c5c5..70c683f 100644
+--- a/src/platform/win32/install.rs
++++ b/src/platform/win32/install.rs
+@@ -49,8 +49,8 @@ fn swap(exe: &Path, bytes: &[u8]) -> bool {
+     done
+ }
+ 
+-pub fn relaunch(exe: &Path) {
+-    let _ = Command::new(exe).arg(UPDATED_ARG).spawn();
++pub fn relaunch(exe: &Path, args: &[&str]) {
++    let _ = Command::new(exe).arg(UPDATED_ARG).args(args).spawn();
+ }
+ 
+ /// Deletes the exe an update moved aside.
+diff --git a/src/theme.rs b/src/theme.rs
+index f2535d2..b4882af 100644
+--- a/src/theme.rs
++++ b/src/theme.rs
+@@ -74,10 +74,10 @@ pub fn install_fonts(ctx: &egui::Context) {
+     fonts.families.entry(FontFamily::Proportional).or_default().push("Hack".into());
+     ctx.set_fonts(fonts);
+     ctx.all_styles_mut(|style| {
+-        // egui waits half a second from the mouse's last move, however small:
+-        // a hand that never quite rests would wait for seconds.
+-        style.interaction.tooltip_delay = 0.12;
+-        style.interaction.show_tooltips_only_when_still = false;
++        // Only for a mouse at rest: any sooner, a hand that merely slows down
++        // over a button makes one flash by.
++        style.interaction.tooltip_delay = 0.35;
++        style.interaction.show_tooltips_only_when_still = true;
+         // None while the mouse travels: from one button to the next, they would
+         // come and go all the way.
+         style.interaction.tooltip_grace_time = 0.0;

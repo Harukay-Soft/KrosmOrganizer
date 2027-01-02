@@ -1,6 +1,6 @@
 name: lab
 
-# Trial branch only: looks for a picture out of place on a real Windows.
+# Trial branch only: the candidate's screens, memory and failures on a real Windows.
 on:
   push:
 
@@ -8,38 +8,41 @@ permissions:
   contents: read
 
 jobs:
-  hunt:
+  test:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: A, ref: v1.2.1, tabs: 1, patch: trialA }
-          - { name: B, ref: v1.2.1, tabs: 1, patch: trialB }
+          - { name: scenes-a, run: "scenes.py run a" }
+          - { name: scenes-b, run: "scenes.py run b" }
+          - { name: lost, run: "life.py run lost", removable: 1 }
+          - { name: time-dx, run: "life.py run dx 10" }
+          - { name: time-gl, run: "life.py run gl 10" }
+          - { name: time-121, run: "life.py run old 10", old: 1 }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
         with:
-          ref: ${{ matrix.ref }}
+          ref: v1.2.1
           path: app
       - name: Build
         shell: pwsh
         env:
           CARGO_TERM_COLOR: never
         run: |
-          if ("${{ matrix.patch }}") { git -C app apply --whitespace=nowarn ../lab/${{ matrix.patch }}.patch; if ($LASTEXITCODE) { exit 1 } }
+          if (!"${{ matrix.old }}") { git -C app apply --whitespace=nowarn ../lab/candidate.patch; if ($LASTEXITCODE) { exit 1 } }
+          if ("${{ matrix.removable }}") { python lab/removable.py; if ($LASTEXITCODE) { exit 1 } }
           gcc -O1 -mwindows lab/fake.c -o fake.exe -lgdi32
           cd app
-          cargo build --release --locked
+          cargo build --release
           if ($LASTEXITCODE) { exit 1 }
           mkdir ../run
           Copy-Item target/release/krosmorganizer.exe ../run/app.exe
-          Copy-Item target/release/krosmorganizer.exe ../KrosmOrganizer-test-${{ matrix.name }}.exe
           Copy-Item ../fake.exe "../run/Dofus Retro.exe"
       # The machine has no graphics card: OpenGL drawn by the processor.
       - name: OpenGL
-        if: ${{ matrix.name == 'A' }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -47,16 +50,8 @@ jobs:
           gh release download -R pal1000/mesa-dist-win -p "*release-msvc.7z" -D mesa
           7z x (Get-ChildItem mesa/*.7z)[0].FullName -omesa/out x64/opengl32.dll x64/libgallium_wgl.dll | Out-Null
           Copy-Item mesa/out/x64/*.dll run/
-          Get-ChildItem run
-      - name: Hunt
-        shell: pwsh
-        run: |
-          [Environment]::OSVersion.VersionString
           pip install -q pillow
           Get-ChildItem run
-          New-Item run/frames.txt | Out-Null
-          python -u lab/drive.py run 30 1
-      - uses: actions/upload-artifact@v7
-        with:
-          name: KrosmOrganizer-test-${{ matrix.name }}
-          path: KrosmOrganizer-test-${{ matrix.name }}.exe
+      - name: Test
+        shell: pwsh
+        run: python -u lab/${{ matrix.run }}
