@@ -15,9 +15,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: v1.1.1, ref: v1.1.1, tabs: 0 }
-          - { name: v1.2.0, ref: v1.2.0, tabs: 1 }
-          - { name: v1.2.1, ref: v1.2.1, tabs: 1 }
           - { name: directx, ref: v1.2.1, tabs: 1, patch: directx }
     steps:
       - uses: actions/checkout@v7
@@ -57,7 +54,7 @@ jobs:
           [Environment]::OSVersion.VersionString
           pip install -q pillow
           Get-ChildItem run
-          python -u lab/drive.py run 240 ${{ matrix.tabs }}
+          python -u lab/cost.py run
       - uses: actions/upload-artifact@v7
         if: always()
         with:
