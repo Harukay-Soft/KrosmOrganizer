@@ -18,6 +18,7 @@ jobs:
           - { name: v1.1.1, ref: v1.1.1, tabs: 0 }
           - { name: v1.2.0, ref: v1.2.0, tabs: 1 }
           - { name: v1.2.1, ref: v1.2.1, tabs: 1 }
+          - { name: directx, ref: v1.2.1, tabs: 1, patch: directx }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
@@ -30,14 +31,18 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: "off"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         run: |
+          if ("${{ matrix.patch }}") { git -C app apply --whitespace=nowarn ../lab/${{ matrix.patch }}.patch; if ($LASTEXITCODE) { exit 1 } }
           python lab/apply.py app
+          gcc -O1 -mwindows lab/fake.c -o fake.exe -lgdi32
           cd app
           cargo build --release --locked
           if ($LASTEXITCODE) { exit 1 }
           mkdir ../run
           Copy-Item target/release/krosmorganizer.exe ../run/app.exe
+          Copy-Item ../fake.exe "../run/Dofus Retro.exe"
       # The machine has no graphics card: OpenGL drawn by the processor.
       - name: OpenGL
+        if: ${{ !matrix.patch }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -51,7 +56,8 @@ jobs:
         run: |
           [Environment]::OSVersion.VersionString
           pip install -q pillow
-          python lab/drive.py run 330 ${{ matrix.tabs }}
+          Get-ChildItem run
+          python -u lab/drive.py run 240 ${{ matrix.tabs }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:

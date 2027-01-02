@@ -7,7 +7,7 @@
  "title_regex": null,
  "shortcuts_only_in_dofus": true,
  "minimize_to_taskbar": false,
- "hide_to_tray": true,
+ "hide_to_tray": false,
  "always_on_top": false,
  "window_pos": [
   60,
@@ -39,12 +39,12 @@
   "turn_volume": 30,
   "turn_own_sound": false
  },
- "activate_on_launch": false,
+ "activate_on_launch": true,
  "shorten_titles": true,
  "retro_icons": {},
  "overlay_colors": {},
  "retro_exe": null,
- "maximize_retro": true,
+ "maximize_retro": false,
  "move_overlay": true,
  "move_delay_ms": 150,
  "quest_overlay": true,

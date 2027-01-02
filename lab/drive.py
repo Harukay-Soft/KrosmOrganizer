@@ -5,7 +5,10 @@ u = C.windll.user32; C.windll.shcore.SetProcessDpiAwareness(2)
 d = pathlib.Path(sys.argv[1]); sec = float(sys.argv[2]); tabs = sys.argv[3] == '1'
 conf = pathlib.Path(os.environ['APPDATA']) / 'krosmorganizer'; conf.mkdir(exist_ok=True)
 shutil_text = pathlib.Path('lab/config.json').read_text(); (conf / 'config.json').write_text(shutil_text)
-app = subprocess.Popen([str(d / 'app.exe')], cwd=d); time.sleep(12)
+env = {**os.environ, 'GALLIUM_DRIVER': 'llvmpipe', 'LP_NUM_THREADS': '2', 'RUST_BACKTRACE': '1'}
+fakes = subprocess.Popen([str(d / 'Dofus Retro.exe')] + [f'{n} - Dofus Retro v1.45' for n in ('Alpha', 'Bravo', 'Charlie')]) if (d / 'Dofus Retro.exe').exists() else None
+app = subprocess.Popen([str(d / 'app.exe')], cwd=d, env=env, stderr=subprocess.PIPE, text=True); time.sleep(14)
+if app.poll() is not None: print('dead', hex(app.returncode), app.stderr.read()); sys.exit(1)
 print('running', app.poll())
 h = 0; found = []
 @C.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
@@ -22,7 +25,14 @@ def go(x, y, t=.011):
 def click(x, y): go(x, y, .15); u.mouse_event(2, 0, 0, 0, 0); time.sleep(.03); u.mouse_event(4, 0, 0, 0, 0); time.sleep(.6)
 u.SetForegroundWindow(h); click(200 * k, hg * .3)
 print('front', u.GetForegroundWindow() == h)
-ImageGrab.grab().save(d / 'start.png')
+import base64, io
+def show(name):
+    im = ImageGrab.grab(all_screens=True); im.save(d / (name + '.png')); b = io.BytesIO(); im.convert('RGB').save(b, 'JPEG', quality=60)
+    t = base64.b64encode(b.getvalue()).decode()
+    for i in range(0, len(t), 4000): print('IMG', name, t[i:i + 4000])
+def weight():
+    o = subprocess.run(['powershell', '-c', f'$p=Get-Process -Id {app.pid}; "$($p.WorkingSet64/1MB) MB, private $($p.PrivateMemorySize64/1MB) MB, cpu $($p.CPU) s"'], capture_output=True, text=True).stdout.strip(); print('weight', o)
+show('start'); weight(); time.sleep(20); weight()
 random.seed(7); end = time.time() + sec; pos = (200, 150); n = 0; opened = False
 while time.time() < end:
     n += 1
@@ -34,5 +44,5 @@ while time.time() < end:
     to = (random.randint(8, wd - 8), random.randint(int(60 * k), hg - 8)); m = max(4, int(math.dist(pos, to) / random.choice([5, 9, 18])))
     for i in range(1, m + 1): go(pos[0] + (to[0] - pos[0]) * i / m, pos[1] + (to[1] - pos[1]) * i / m)
     pos = to; time.sleep(random.choice([0, 0, .05, .15, .4]))
-ImageGrab.grab().save(d / 'end.png'); print('moves', n, 'alive', app.poll() is None); app.kill()
+show('end'); weight(); print('moves', n, 'alive', app.poll() is None); app.kill()
 for f in sorted((d / 'sauts').glob('*.txt')) if (d / 'sauts').exists() else []: print('==', f.name); print(f.read_text())
